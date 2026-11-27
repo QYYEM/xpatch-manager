@@ -60,6 +60,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.xpatch.data.CrashCatalog
+import io.xpatch.data.CrashExporter
+import io.xpatch.data.CrashReport
 import io.xpatch.data.RuntimeLogStore
 import io.xpatch.data.UserDirectory
 import io.xpatch.data.XpUser
@@ -68,7 +71,6 @@ import io.xpatch.ui.components.SearchField
 import io.xpatch.ui.components.UserTabs
 import io.xpatch.ui.theme.LocalMiuix
 import io.xpatch.ui.theme.xpShape
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -78,15 +80,21 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun LogsScreen(
     runtime: RuntimeLogsState,
-    operations: List<String>,
+    crashes: List<CrashReport>,
     state: LogsState,
     labelOf: (String) -> String,
     onRefreshRuntime: () -> Unit,
     onRequestStorage: () -> Unit,
     onLoadMoreRuntime: () -> Unit,
     onClearRuntime: suspend () -> RuntimeLogStore.ClearResult,
-    onClearOperations: () -> Boolean,
-    onExport: (String, String, (suspend ((String) -> Unit) -> Unit)?) -> Unit,
+    onClearCrashes: suspend (own: Boolean, host: Boolean) -> Boolean,
+    onRefreshCrashes: () -> Unit = {},
+    onExport: (
+        String,
+        String,
+        (suspend ((String) -> Unit) -> Unit)?,
+        (suspend () -> java.io.File)?,
+    ) -> Unit,
     onOpenModule: (LogGroup) -> Unit,
     listLogFiles: suspend () -> List<RuntimeLogStore.LogFileInfo> = { emptyList() },
     deleteLogFiles: suspend (List<String>) -> RuntimeLogStore.ClearResult =
@@ -100,22 +108,22 @@ internal fun LogsScreen(
     val store = remember { RuntimeLogStore() }
 
     var queryText by remember { mutableStateOf(state.query) }
-    var opQueryText by remember { mutableStateOf(state.opQuery) }
+    var crashQueryText by remember { mutableStateOf(state.crashQuery) }
     var copyText by remember { mutableStateOf("") }
     var copyTick by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var filterOpen by remember { mutableStateOf(false) }
     var outcome by remember { mutableStateOf<ClearOutcome?>(null) }
     var clearSheetOpen by remember { mutableStateOf(false) }
+    var confirmCrashClear by remember { mutableStateOf(false) }
     var clearGroups by remember { mutableStateOf<List<ClearRuntimeGroup>>(emptyList()) }
-    var operationsBytes by remember { mutableStateOf(0L) }
-    var crashStats by remember { mutableStateOf(0 to 0L) }
+    var crashUsage by remember { mutableStateOf(CrashCatalog.Usage(0, 0L, 0, 0L)) }
     val appContext = LocalContext.current.applicationContext
     val expandedEntries = remember { mutableStateMapOf<String, Boolean>() }
 
     LaunchedEffect(state.tab) {
         queryText = state.query
-        opQueryText = state.opQuery
+        crashQueryText = state.crashQuery
     }
 
     LaunchedEffect(queryText) {
@@ -124,10 +132,10 @@ internal fun LogsScreen(
         state.query = queryText
     }
 
-    LaunchedEffect(opQueryText) {
-        if (opQueryText == state.opQuery) return@LaunchedEffect
+    LaunchedEffect(crashQueryText) {
+        if (crashQueryText == state.crashQuery) return@LaunchedEffect
         delay(LOGS_SEARCH_DEBOUNCE_MS)
-        state.opQuery = opQueryText
+        state.crashQuery = crashQueryText
     }
 
     LaunchedEffect(copyTick) {
@@ -242,12 +250,12 @@ internal fun LogsScreen(
         base?.let { buildRows(it, state.view) }.orEmpty()
     }
 
-    val needle = state.opQuery.trim()
-    val shownOperations = remember(operations, needle) {
-        if (needle.isEmpty()) operations else operations.filter { operationMatches(it, needle) }
+    val needle = state.crashQuery.trim()
+    val shownCrashes = remember(crashes, needle) {
+        if (needle.isEmpty()) crashes else crashes.filter { crashMatches(it, needle) }
     }
 
-    val listState = if (state.tab == LogsTab.Runtime) state.runtimeList else state.operationsList
+    val listState = if (state.tab == LogsTab.Runtime) state.runtimeList else state.crashesList
     val atLatest by remember(listState) {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -277,16 +285,17 @@ internal fun LogsScreen(
     val totalLoaded = runtime.entries.size
     val matched = base?.matched ?: 0
 
-    val exportOptions = remember(state.tab, base, shownOperations, operations, runtime.snapshot) {
+    val exportOptions = remember(state.tab, base, shownCrashes, crashes, runtime.snapshot) {
         buildExportOptions(
             tab = state.tab,
             matched = base?.matched ?: 0,
             ordered = base?.ordered.orEmpty(),
             totalLoaded = runtime.entries.size,
             loadedEntries = runtime.entries,
-            filteredOperations = shownOperations,
-            allOperations = operations,
+            filteredCrashes = shownCrashes,
+            allCrashes = crashes,
             store = store,
+            crashArchive = { reports, name -> CrashExporter.build(appContext, reports, name) },
             fullExport = if (state.tab == LogsTab.Runtime) {
                 { write ->
                     store.scanAll(targets = emptyList()) { chunk ->
@@ -304,13 +313,13 @@ internal fun LogsScreen(
             LogsTopBar(
                 tab = state.tab,
                 loadedCount = totalLoaded,
-                operationsCount = operations.size,
+                crashCount = crashes.size,
                 filterActive = state.filterActive,
                 menuOpen = menuOpen,
                 onMenuOpenChange = { menuOpen = it },
                 exportOptions = exportOptions,
                 canClear = if (state.tab == LogsTab.Runtime) totalLoaded > 0 || runtime.snapshot != null
-                else operations.isNotEmpty(),
+                else crashes.isNotEmpty(),
                 onTabChange = { state.tab = it },
                 onOpenFilter = { filterOpen = true },
                 users = users,
@@ -319,35 +328,35 @@ internal fun LogsScreen(
                 onExport = { option ->
                     menuOpen = false
                     scope.launch {
-                        if (option.stream != null) {
-                            onExport(option.fileName, "", option.stream)
-                        } else {
-                            val text = withContext(Dispatchers.Default) { option.build() }
-                            onExport(option.fileName, text, null)
+                        when {
+                            option.archive != null -> onExport(option.fileName, "", null, option.archive)
+                            option.stream != null -> onExport(option.fileName, "", option.stream, null)
+                            else -> {
+                                val text = withContext(Dispatchers.Default) { option.build() }
+                                onExport(option.fileName, text, null, null)
+                            }
                         }
                     }
                 },
                 onClear = {
                     menuOpen = false
                     scope.launch {
-                        val grouped = withContext(Dispatchers.IO) {
-                            val files = listLogFiles()
-                            files.groupBy { it.target }
-                                .map { (target, list) ->
-                                    ClearRuntimeGroup(target = target, label = labelOf(target), files = list)
-                                }
-                                .sortedByDescending { it.bytes }
+                        if (state.tab == LogsTab.Runtime) {
+                            val grouped = withContext(Dispatchers.IO) {
+                                val files = listLogFiles()
+                                files.groupBy { it.target }
+                                    .map { (target, list) ->
+                                        ClearRuntimeGroup(target = target, label = labelOf(target), files = list)
+                                    }
+                                    .sortedByDescending { it.bytes }
+                            }
+                            clearGroups = grouped
+                            crashUsage = withContext(Dispatchers.IO) { CrashCatalog.usage(appContext) }
+                            clearSheetOpen = true
+                        } else {
+                            crashUsage = withContext(Dispatchers.IO) { CrashCatalog.usage(appContext) }
+                            confirmCrashClear = true
                         }
-                        clearGroups = grouped
-                        operationsBytes = withContext(Dispatchers.IO) {
-                            File(appContext.filesDir, "events/operations.log").takeIf { it.isFile }?.length() ?: 0L
-                        }
-                        crashStats = withContext(Dispatchers.IO) {
-                            val dir = File(appContext.filesDir, "crash")
-                            val files = dir.listFiles()?.filter { it.isFile }.orEmpty()
-                            files.size to files.sumOf { it.length() }
-                        }
-                        clearSheetOpen = true
                     }
                 },
                 onDoubleTap = {
@@ -372,9 +381,9 @@ internal fun LogsScreen(
                 )
             } else {
                 SearchField(
-                    value = opQueryText,
-                    onValueChange = { opQueryText = it },
-                    placeholder = "搜索操作记录",
+                    value = crashQueryText,
+                    onValueChange = { crashQueryText = it },
+                    placeholder = "搜索崩溃来源、信号或进程",
                 )
             }
 
@@ -437,31 +446,27 @@ internal fun LogsScreen(
             } else {
                 if (needle.isNotEmpty()) {
                     SlimStatusLine(
-                        matched = shownOperations.size,
-                        loaded = operations.size,
+                        matched = shownCrashes.size,
+                        loaded = crashes.size,
                         filtered = true,
                         snapshot = null,
                         refreshing = false,
                         onReset = {
-                            state.opQuery = ""
-                            opQueryText = ""
+                            state.crashQuery = ""
+                            crashQueryText = ""
                         },
                     )
                 }
-                OperationLogList(
-                    operations = shownOperations,
-                    total = operations.size,
+                CrashList(
+                    crashes = shownCrashes,
+                    total = crashes.size,
                     query = needle,
                     listState = listState,
                     modifier = Modifier.weight(1f),
-                    onCopy = { line ->
-                        clipboard.setText(AnnotatedString(line))
-                        copyText = "已复制操作日志"
-                        copyTick++
-                    },
+                    onRefresh = onRefreshCrashes,
                     onReset = {
-                        state.opQuery = ""
-                        opQueryText = ""
+                        state.crashQuery = ""
+                        crashQueryText = ""
                     },
                 )
             }
@@ -500,12 +505,12 @@ internal fun LogsScreen(
         if (clearSheetOpen) {
             ClearLogsSheet(
                 groups = clearGroups,
-                operationsCount = operations.size,
-                operationsBytes = operationsBytes,
-                crashCount = crashStats.first,
-                crashBytes = crashStats.second,
+                ownCrashCount = crashUsage.ownCount,
+                ownCrashBytes = crashUsage.ownBytes,
+                hostCrashCount = crashUsage.hostCount,
+                hostCrashBytes = crashUsage.hostBytes,
                 onDismiss = { clearSheetOpen = false },
-                onConfirm = { targets, clearOps, clearCrash ->
+                onConfirm = { targets, clearOwn, clearHost ->
                     clearSheetOpen = false
                     scope.launch {
                         var ok = true
@@ -521,19 +526,18 @@ internal fun LogsScreen(
                                     targets.size + " 个应用）",
                             )
                         }
-                        if (clearOps) {
-                            val cleared = onClearOperations()
+                        if (clearOwn) {
+                            val cleared = onClearCrashes(true, false)
                             ok = ok && cleared
-                            messages.append(if (messages.isEmpty()) "" else "；").append("操作日志已清空")
+                            messages.append(if (messages.isEmpty()) "" else "；").append("管理器崩溃记录已清空")
                         }
-                        if (clearCrash) {
-                            val removed = withContext(Dispatchers.IO) {
-                                File(appContext.filesDir, "crash").deleteRecursively()
-                            }
-                            ok = ok && removed
-                            messages.append(if (messages.isEmpty()) "" else "；").append("崩溃记录已清空")
+                        if (clearHost) {
+                            val cleared = onClearCrashes(false, true)
+                            ok = ok && cleared
+                            messages.append(if (messages.isEmpty()) "" else "；").append("宿主崩溃记录已清理")
                         }
                         if (messages.isEmpty()) messages.append("没有选择任何内容")
+                        crashUsage = withContext(Dispatchers.IO) { CrashCatalog.usage(appContext) }
                         outcome = ClearOutcome(
                             ok = ok,
                             title = if (ok) "清理完成" else "部分内容未清理",
@@ -542,6 +546,27 @@ internal fun LogsScreen(
                         onRefreshRuntime()
                     }
                 },
+            )
+        }
+
+        if (confirmCrashClear) {
+            ClearConfirmDialog(
+                tab = state.tab,
+                scope = clearScope(state.tab, runtime, crashUsage, base),
+                onConfirm = {
+                    confirmCrashClear = false
+                    scope.launch {
+                        val ok = onClearCrashes(true, true)
+                        crashUsage = withContext(Dispatchers.IO) { CrashCatalog.usage(appContext) }
+                        outcome = ClearOutcome(
+                            ok = ok,
+                            title = if (ok) "清理完成" else "部分内容未清理",
+                            message = if (ok) "崩溃记录已清空" else "部分崩溃记录未能删除",
+                        )
+                        onRefreshRuntime()
+                    }
+                },
+                onDismiss = { confirmCrashClear = false },
             )
         }
 
@@ -555,7 +580,7 @@ internal fun LogsScreen(
 private fun LogsTopBar(
     tab: LogsTab,
     loadedCount: Int,
-    operationsCount: Int,
+    crashCount: Int,
     filterActive: Boolean,
     menuOpen: Boolean,
     onMenuOpenChange: (Boolean) -> Unit,
@@ -584,9 +609,9 @@ private fun LogsTopBar(
             onClick = { onTabChange(LogsTab.Runtime) },
         )
         LogsPill(
-            text = LogsTab.Operations.label + " " + countText(operationsCount),
-            selected = tab == LogsTab.Operations,
-            onClick = { onTabChange(LogsTab.Operations) },
+            text = LogsTab.Crashes.label + " " + countText(crashCount),
+            selected = tab == LogsTab.Crashes,
+            onClick = { onTabChange(LogsTab.Crashes) },
         )
         Spacer(Modifier.weight(1f))
         TopBarIcon(
@@ -630,7 +655,7 @@ private fun LogsTopBar(
                     text = {
                         Column(Modifier.width(236.dp)) {
                             Text(
-                                if (tab == LogsTab.Runtime) "清空运行日志…" else "清空操作日志…",
+                                if (tab == LogsTab.Runtime) "清空运行日志…" else "清空崩溃记录…",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.error,
                             )
@@ -993,44 +1018,234 @@ private fun RuntimeLogList(
 }
 
 @Composable
-private fun OperationLogList(
-    operations: List<String>,
+private fun CrashList(
+    crashes: List<CrashReport>,
     total: Int,
     query: String,
     listState: LazyListState,
     modifier: Modifier = Modifier,
-    onCopy: (String) -> Unit,
+    onRefresh: () -> Unit,
     onReset: () -> Unit,
 ) {
-    LazyColumn(
-        state = listState,
+    PullRefreshBox(
+        refreshing = false,
+        onRefresh = onRefresh,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 120.dp),
     ) {
-        when {
-            total == 0 -> item(key = "state:empty-ops") {
-                LogStateCard(
-                    title = "暂无操作日志",
-                    body = "打包、安装、作用域与仓库操作会记录在这里，最多保留 200 条。",
-                    action = null,
-                    onAction = {},
-                )
-            }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 120.dp),
+        ) {
+            when {
+                total == 0 -> item(key = "state:empty-crash") {
+                    LogStateCard(
+                        title = "暂无崩溃记录",
+                        body = "被注入应用崩溃或管理器异常退出后会生成记录。下拉可刷新",
+                        action = null,
+                        onAction = {},
+                    )
+                }
 
-            operations.isEmpty() -> item(key = "state:no-match-ops") {
-                EmptyResultCard(query = query, onReset = onReset)
-            }
+                crashes.isEmpty() -> item(key = "state:no-match-crash") {
+                    EmptyResultCard(query = query, onReset = onReset)
+                }
 
-            else -> items(
-                count = operations.size,
-                key = { index -> "op:" + index + ":" + operations[index].hashCode() },
-            ) { index ->
-                OperationRow(
-                    line = highlightMatches(operations[index], query, MaterialTheme.colorScheme.primary),
-                    onCopy = { onCopy(operations[index]) },
+                else -> items(
+                    count = crashes.size,
+                    key = { index -> "crash:" + crashes[index].path },
+                ) { index ->
+                    CrashCard(report = crashes[index], query = query)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrashCard(report: CrashReport, query: String) {
+    var expanded by remember(report.path) { mutableStateOf(false) }
+    val source = remember(report.path) {
+        if (CrashCatalog.isOwn(report.path)) "管理器"
+        else CrashCatalog.hostPackageOf(report.path) ?: "宿主"
+    }
+    val time = remember(report.path) { CrashCatalog.timeText(CrashCatalog.timeOf(report)) }
+    val highlight = MaterialTheme.colorScheme.primary
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = { expanded = !expanded }, onLongClick = null)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SourceBadge(source)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                time,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        when (report) {
+            is CrashReport.Parsed -> CrashParsedBody(report, expanded, query, highlight)
+            is CrashReport.Unreadable -> Text(
+                text = highlightMatches("无法解析 · " + report.reason, query, highlight),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+
+            is CrashReport.OwnText -> CrashTextBody(report, expanded, query, highlight)
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+}
+
+@Composable
+private fun SourceBadge(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onPrimaryContainer,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .clip(xpShape(6.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}
+
+@Composable
+private fun CrashParsedBody(
+    report: CrashReport.Parsed,
+    expanded: Boolean,
+    query: String,
+    highlight: Color,
+) {
+    val header = report.header
+    val signal = CrashCatalog.signalName(header.signal)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = highlightMatches(signal, query, highlight),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.error,
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = " · " + header.process,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+    }
+    Text(
+        text = "故障地址 " + CrashCatalog.hex(header.faultAddr) + " · " + report.frames.size + " 帧",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (report.autoRemoved) {
+        Text(
+            text = "已自动移出作用域",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+    }
+    if (expanded) {
+        Spacer(Modifier.height(8.dp))
+        DetailLine("信号", signal + if (header.sigCode != 0L) " · code " + header.sigCode else "")
+        DetailLine("故障地址", CrashCatalog.hex(header.faultAddr))
+        DetailLine(
+            "线程",
+            header.threadName.ifBlank { "未命名" } + " · pid " + header.pid + " · tid " + header.tid,
+        )
+        DetailLine(
+            "进程",
+            header.process.ifBlank { "未知" } + " · " + CrashCatalog.abiName(header.abi) +
+                " · SDK " + header.sdkInt,
+        )
+        if (report.truncated) {
+            Text(
+                "记录不完整（已截断）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+        }
+        if (report.resolvedFrames.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "帧",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            report.resolvedFrames.forEachIndexed { index, frame ->
+                Text(
+                    text = index.toString() + "  " + CrashCatalog.frameText(frame),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
         }
+        if (report.crumbs.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "面包屑",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            report.crumbs.forEach { crumb ->
+                Text(
+                    text = CrashCatalog.crumbText(crumb, header.timeMillis),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrashTextBody(
+    report: CrashReport.OwnText,
+    expanded: Boolean,
+    query: String,
+    highlight: Color,
+) {
+    val text = report.text.trim()
+    val summary = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+    Text(
+        text = highlightMatches(if (expanded) text else summary, query, highlight),
+        style = MaterialTheme.typography.bodySmall,
+        maxLines = if (expanded) Int.MAX_VALUE else 3,
+        overflow = TextOverflow.Ellipsis,
+    )
+    if (!expanded && text.length > summary.length) {
+        Text(
+            "展开查看完整记录",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Row(Modifier.padding(vertical = 1.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(52.dp),
+        )
+        Text(value, style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -1346,27 +1561,6 @@ internal fun LogEntryItem(
             }
         }
     }
-}
-
-@Composable
-private fun OperationRow(
-    line: AnnotatedString,
-    onCopy: () -> Unit,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onCopy, onLongClick = onCopy)
-            .padding(horizontal = 18.dp, vertical = 9.dp),
-    ) {
-        Text(
-            line,
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-    HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-    )
 }
 
 internal fun countText(value: Int): String =

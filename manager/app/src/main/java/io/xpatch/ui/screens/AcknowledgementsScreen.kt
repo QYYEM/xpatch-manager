@@ -186,7 +186,7 @@ private fun AcknowledgementsFooter(uriHandler: androidx.compose.ui.platform.UriH
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "完整许可清单见仓库 ACKNOWLEDGEMENTS.md",
+                "完整许可清单见仓库 docs/ACKNOWLEDGEMENTS.md",
                 style = if (miuix) MiuixTheme.textStyles.footnote2 else MaterialTheme.typography.labelSmall,
                 color = hint,
             )

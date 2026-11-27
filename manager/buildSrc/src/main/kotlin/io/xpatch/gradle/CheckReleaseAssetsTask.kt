@@ -31,13 +31,16 @@ abstract class CheckReleaseAssetsTask : DefaultTask() {
     abstract val debugAssetsDir: DirectoryProperty
 
     @get:Internal
-    abstract val nativeCoreBuildDir: DirectoryProperty
-
-    @get:Internal
     abstract val hookCoreSo: RegularFileProperty
 
     @get:Internal
     abstract val hookCoreX86So: RegularFileProperty
+
+    @get:Internal
+    abstract val hookCoreBuildProduct: RegularFileProperty
+
+    @get:Internal
+    abstract val hookCoreX86BuildProduct: RegularFileProperty
 
     @get:Internal
     abstract val runtimeDex: RegularFileProperty
@@ -69,6 +72,15 @@ abstract class CheckReleaseAssetsTask : DefaultTask() {
             throw GradleException("发布资产目录不存在：${assets.absolutePath}")
         }
 
+        val residues = assets.walkTopDown()
+            .filter { it.isFile && (it.name.endsWith(".dex") || it.name.endsWith(".so")) }
+            .sortedBy { it.path }
+            .toList()
+        if (residues.isNotEmpty()) {
+            problems += "生成资产不得残留在入库目录 ${assets.absolutePath}：" +
+                residues.joinToString(", ") { it.relativeTo(assets).invariantSeparatorsPath }
+        }
+
         val nm = nmPath.orNull?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
         if (nm == null) {
             problems += "找不到 llvm-nm（设置 ANDROID_SDK_ROOT 或 sdk.dir），无法校验 .so 导出符号"
@@ -77,29 +89,20 @@ abstract class CheckReleaseAssetsTask : DefaultTask() {
         }
 
         val soCases = listOf(
-            hookCoreSo.get().asFile to File(nativeCoreBuildDir.get().asFile, "libhook_core.so"),
-            hookCoreX86So.get().asFile to File(nativeCoreBuildDir.get().asFile, "libhook_core.so"),
+            hookCoreSo.get().asFile to hookCoreBuildProduct.get().asFile,
+            hookCoreX86So.get().asFile to hookCoreX86BuildProduct.get().asFile,
         )
-        val x86BuildDir = File(nativeCoreBuildDir.get().asFile.parentFile, "build-x86").let { File(it, "libhook_core.so") }
-        val soSources = listOf(
-            hookCoreSo.get().asFile to File(nativeCoreBuildDir.get().asFile, "libhook_core.so"),
-            hookCoreX86So.get().asFile to x86BuildDir,
-        )
-
-        soCases.forEachIndexed { index, pair ->
-            if (index != 0) return@forEachIndexed
-            val so = pair.first
+        soCases.forEach { (so, product) ->
             if (!so.isFile) {
                 problems += "缺少发布资产 ${so.name}：${so.absolutePath}"
-                return@forEachIndexed
+                return@forEach
             }
-            val symbolHint = soSources[index].second
-            if (!symbolHint.isFile) {
-                problems += "找不到原生构建产物 ${symbolHint.absolutePath}，无法证明 ${so.name} 来源"
-            } else if (XpStubDex.sha256(symbolHint) != XpStubDex.sha256(so)) {
-                problems += "${so.name} 与 ${symbolHint.absolutePath} 不一致：" +
+            if (!product.isFile) {
+                problems += "找不到原生构建产物 ${product.absolutePath}，无法证明 ${so.name} 来源"
+            } else if (XpStubDex.sha256(product) != XpStubDex.sha256(so)) {
+                problems += "${so.name} 与 ${product.absolutePath} 不一致：" +
                     "资产不是最近一次原生构建的产物（${XpStubDex.sha256(so).take(12)} ≠ " +
-                    "${XpStubDex.sha256(symbolHint).take(12)}）"
+                    "${XpStubDex.sha256(product).take(12)}）"
             }
             if (nm != null) {
                 val exports = XpNativeGate.readDefinedSymbols(nm, so, execOps)
@@ -119,33 +122,10 @@ abstract class CheckReleaseAssetsTask : DefaultTask() {
             }
         }
 
-        val x86 = hookCoreX86So.get().asFile
-        if (x86.isFile) {
-            if (!x86BuildDir.isFile) {
-                problems += "找不到原生构建产物 ${x86BuildDir.absolutePath}，无法证明 ${x86.name} 来源"
-            } else if (XpStubDex.sha256(x86BuildDir) != XpStubDex.sha256(x86)) {
-                problems += "${x86.name} 与 ${x86BuildDir.absolutePath} 不一致：" +
-                    "资产不是最近一次原生构建的产物"
-            }
-            if (nm != null) {
-                val exports = XpNativeGate.readDefinedSymbols(nm, x86, execOps)
-                val missing = XpNativeGate.EXPECTED_HOOK_CORE_EXPORTS.filter { it !in exports }
-                val extra = exports.filter { it !in XpNativeGate.EXPECTED_HOOK_CORE_EXPORTS }
-                if (missing.isNotEmpty()) {
-                    problems += "${x86.name} 缺少导出：${missing.joinToString(", ")}"
-                }
-                if (extra.isNotEmpty()) {
-                    problems += "${x86.name} 存在非白名单导出：${extra.joinToString(", ")}"
-                }
-                notes += "${x86.name}: ${exports.size} 个导出（${XpStubDex.sha256(x86).take(12)}）"
-            }
-        } else {
-            problems += "缺少发布资产 ${x86.name}"
-        }
-
         val debugDir = debugAssetsDir.get().asFile
         if (debugDir.isDirectory) {
             val debugSo = File(debugDir, "hook_core_x86_64.so")
+            val x86 = hookCoreX86So.get().asFile
             if (debugSo.isFile && x86.isFile && XpStubDex.sha256(debugSo) != XpStubDex.sha256(x86)) {
                 notes += "debug 变体存在不同的 hook_core_x86_64.so，release 使用 main 资产，未受影响"
             }
@@ -191,6 +171,11 @@ abstract class CheckReleaseAssetsTask : DefaultTask() {
                 if (missingStubs.isNotEmpty()) {
                     problems += "stub.dex 缺少 manager/stub 源码类：" + missingStubs.joinToString(", ")
                 }
+            }
+            val stubMethods = XpNativeGate.readDexMethodDescriptors(stub)
+            val missingStubMethods = XpNativeGate.EXPECTED_STUB_METHODS.filter { it !in stubMethods }
+            if (missingStubMethods.isNotEmpty()) {
+                problems += "stub.dex 缺少桩类公开方法签名：" + missingStubMethods.joinToString(", ")
             }
             notes += "stub.dex: ${stubClasses.size} 个 class_defs（${XpStubDex.sha256(stub).take(12)}）"
         }

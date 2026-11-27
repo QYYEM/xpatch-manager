@@ -8,6 +8,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -82,6 +83,9 @@ public class XpInit {
 
     private static final String MODULE_PENDING_PREFIX = "xpatch-module-pending-";
     private static final String MODULE_COUNTS_FILE = "xpatch-module-crash-counts.txt";
+    private static final String CRASH_RECORD_SUFFIX = ".xpcr";
+    private static final String EXTERNAL_CRASH_DIR = ".crash";
+    private static final String PRIVATE_CRASH_DIR = "xpatch-crash";
     private static final int MODULE_CRASH_THRESHOLD = 3;
     private static final long MODULE_PENDING_MAX_AGE_MILLIS = 24L * 60L * 60L * 1000L;
 
@@ -290,7 +294,7 @@ public class XpInit {
             }
         } catch (Throwable ignored) {
         }
-        XpHook.log0(TAG, "preDeopt 完成：deopt " + count + " 个方法（对齐 FPA 时序）");
+        XpHook.log0(TAG, "preDeopt 完成：deopt " + count + " 个方法");
     }
 
     private static void installSignBypass() {
@@ -1286,7 +1290,7 @@ public class XpInit {
         }
     }
 
-    private static void notifyModuleCrash(String modulePkg) {
+    private static void notifyModuleCrash(String modulePkg, String recordName, CrashPeek.Info info) {
         Context ctx = AppEnv.appContext;
         if (ctx == null) {
             XpHook.log0(TAG, "模块崩溃广播未发送：app context 为空（module=" + modulePkg + "）");
@@ -1297,6 +1301,18 @@ public class XpInit {
         intent.setPackage(manager);
         intent.putExtra("module", modulePkg);
         intent.putExtra("app", AppEnv.packageName);
+        if (recordName != null && recordName.length() > 0) {
+            intent.putExtra("record", recordName);
+        }
+        if (info != null) {
+            intent.putExtra("pid", info.pid);
+            intent.putExtra("signal", info.signal);
+            intent.putExtra("crash_time", info.timeMillis);
+            if (info.topPackage.length() > 0) {
+                intent.putExtra("top_module", info.topPackage);
+                intent.putExtra("top_kind", info.topKind);
+            }
+        }
         try {
             if (ctx.getPackageManager().queryBroadcastReceivers(intent, 0).isEmpty()) {
                 XpHook.log0(TAG, "模块崩溃广播没有可见接收方（管理器 " + manager
@@ -1414,7 +1430,7 @@ public class XpInit {
                 }
             }
             Set<String> crashed = new HashSet<String>();
-            collectStartupCrashes(dir, counts, currentSignatures, crashed);
+            collectStartupCrashes(dir, counts, currentSignatures, crashed, collectCrashRecords());
             writeModuleCounts(counts);
             java.util.Iterator<RemoteModule> moduleIterator = modules.iterator();
             while (moduleIterator.hasNext()) {
@@ -1432,57 +1448,188 @@ public class XpInit {
     }
 
     private static void collectStartupCrashes(File dir, Map<String, CrashCount> counts,
-                                              Map<String, String> currentSignatures, Set<String> blocked) {
+                                              Map<String, String> currentSignatures, Set<String> blocked,
+                                              List<CrashRecord> records) {
         String processPrefix = MODULE_PENDING_PREFIX + stableHash(processNameForHash()) + "-";
+        Set<String> consumed = new HashSet<String>();
         File[] files = dir.listFiles();
-        if (files != null) {
-            for (File file : files) {
-                if (file == null) {
-                    continue;
-                }
-                if (!file.getName().startsWith(processPrefix)) {
-                    continue;
-                }
-                long modified = file.lastModified();
-                String[] entry = readPendingModule(file);
-                deleteQuietly(file);
-                if (entry == null || entry[0].length() == 0) {
-                    continue;
-                }
-                long age = System.currentTimeMillis() - modified;
-                if (modified > 0 && age > MODULE_PENDING_MAX_AGE_MILLIS) {
-                    XpHook.log0(TAG, "pending 已超龄（" + (age / 1000L) + " s），视为非崩溃：" + entry[0]);
-                    continue;
-                }
-                String pkg = entry[0];
-                if (!currentSignatures.containsKey(pkg)) {
-                    continue;
-                }
-                String current = currentSignatures.get(pkg);
-                if (entry[1].length() > 0 && current != null && !entry[1].equals(current)) {
-                    counts.remove(pkg);
-                    XpHook.log0(TAG, "模块 " + pkg + " 上次启动崩溃后 apk 已变化，计数清零");
-                    continue;
-                }
-                CrashCount count = counts.get(pkg);
-                if (count == null) {
-                    count = new CrashCount();
-                    counts.put(pkg, count);
-                }
-                count.count = count.count + 1;
-                count.timestamp = System.currentTimeMillis();
-                if (count.count >= MODULE_CRASH_THRESHOLD) {
-                    count.count = MODULE_CRASH_THRESHOLD;
-                    XpHook.log0(TAG, "模块 " + pkg + " 已连续 " + MODULE_CRASH_THRESHOLD
-                            + " 次导致启动崩溃：移除作用域并通知用户");
-                    blocked.add(pkg);
-                    notifyModuleCrash(pkg);
-                } else {
-                    XpHook.log0(TAG, "模块 " + pkg + " 上次启动崩溃（" + count.count + "/"
-                            + MODULE_CRASH_THRESHOLD + "），本次继续重试");
-                }
+        if (files == null) {
+            return;
+        }
+        for (File file : files) {
+            if (file == null) {
+                continue;
+            }
+            if (!file.getName().startsWith(processPrefix)) {
+                continue;
+            }
+            long modified = file.lastModified();
+            long pid = pendingPid(file.getName());
+            String[] entry = readPendingModule(file);
+            deleteQuietly(file);
+            if (entry == null || entry[0].length() == 0) {
+                continue;
+            }
+            long age = System.currentTimeMillis() - modified;
+            if (modified > 0 && age > MODULE_PENDING_MAX_AGE_MILLIS) {
+                XpHook.log0(TAG, "pending 已超龄（" + (age / 1000L) + " s），视为非崩溃：" + entry[0]);
+                continue;
+            }
+            String pkg = entry[0];
+            if (!currentSignatures.containsKey(pkg)) {
+                continue;
+            }
+            String current = currentSignatures.get(pkg);
+            if (entry[1].length() > 0 && current != null && !entry[1].equals(current)) {
+                counts.remove(pkg);
+                XpHook.log0(TAG, "模块 " + pkg + " 上次启动崩溃后 apk 已变化，计数清零");
+                continue;
+            }
+            CrashRecord record = findCrashRecord(records, pid, modified);
+            if (record != null && !consumed.add(record.name)) {
+                XpHook.log0(TAG, "模块 " + pkg + " 匹配到的崩溃记录 " + record.name
+                        + " 已计入其他模块，本次不重复计数");
+                continue;
+            }
+            String blamed = pkg;
+            if (record != null && record.info.modulePackage.length() > 0
+                    && currentSignatures.containsKey(record.info.modulePackage)) {
+                blamed = record.info.modulePackage;
+            }
+            CrashCount count = counts.get(blamed);
+            if (count == null) {
+                count = new CrashCount();
+                counts.put(blamed, count);
+            }
+            count.timestamp = System.currentTimeMillis();
+            if (record == null) {
+                count.suspected = count.suspected + 1;
+                XpHook.log0(TAG, "模块 " + pkg + " 疑似崩溃（疑似 " + count.suspected
+                        + " 次，确认 " + count.confirmed + "/" + MODULE_CRASH_THRESHOLD
+                        + "，未找到 pid " + pid + " 且不早于 pending 的崩溃记录），本次继续重试");
+                continue;
+            }
+            count.confirmed = count.confirmed + 1;
+            String attribution = record.info.topPackage.length() > 0
+                    ? "帧归因 " + record.info.topPackage + "（kind " + record.info.topKind + "）"
+                    : "帧未映射到已知模块";
+            if (blamed.equals(pkg)) {
+                attribution = attribution + "，归因模块缺失，计入 pending 模块";
+            } else {
+                attribution = attribution + "，归因模块 " + blamed + " 计入";
+            }
+            if (count.confirmed >= MODULE_CRASH_THRESHOLD) {
+                count.confirmed = MODULE_CRASH_THRESHOLD;
+                XpHook.log0(TAG, "模块 " + blamed + " 已连续 " + MODULE_CRASH_THRESHOLD
+                        + " 次确认崩溃（记录 " + record.name + "，信号 " + record.info.signal
+                        + "，" + attribution + "）：移除作用域并通知用户");
+                blocked.add(blamed);
+                notifyModuleCrash(blamed, record.name, record.info);
+            } else {
+                XpHook.log0(TAG, "模块 " + blamed + " 确认崩溃（" + count.confirmed + "/"
+                        + MODULE_CRASH_THRESHOLD + "，记录 " + record.name + "，pid " + record.info.pid
+                        + "，信号 " + record.info.signal + "，" + attribution + "），本次继续重试");
             }
         }
+    }
+
+    private static final class CrashRecord {
+        final String name;
+        final CrashPeek.Info info;
+
+        CrashRecord(String name, CrashPeek.Info info) {
+            this.name = name;
+            this.info = info;
+        }
+    }
+
+    private static List<CrashRecord> collectCrashRecords() {
+        List<CrashRecord> records = new ArrayList<CrashRecord>();
+        try {
+            List<File> dirs = crashRecordDirs();
+            for (int i = 0; i < dirs.size(); i++) {
+                File[] files = dirs.get(i).listFiles();
+                if (files == null) {
+                    continue;
+                }
+                for (int j = 0; j < files.length; j++) {
+                    File file = files[j];
+                    if (file == null || !file.isFile() || !file.getName().endsWith(CRASH_RECORD_SUFFIX)) {
+                        continue;
+                    }
+                    CrashPeek.Info info = CrashPeek.peek(file);
+                    if (info == null) {
+                        continue;
+                    }
+                    records.add(new CrashRecord(file.getName(), info));
+                }
+            }
+        } catch (Throwable th) {
+            records.clear();
+            XpHook.log0(TAG, "扫描崩溃记录失败（本次归因降级为疑似）：" + Log.getStackTraceString(th));
+        }
+        return records;
+    }
+
+    private static List<File> crashRecordDirs() {
+        List<File> dirs = new ArrayList<File>(2);
+        Context ctx = AppEnv.appContext;
+        try {
+            File external = Environment.getExternalStorageDirectory();
+            String pkg = AppEnv.packageName;
+            if (external != null && pkg != null && pkg.length() > 0) {
+                dirs.add(new File(external, "Android/data/" + pkg + "/" + EXTERNAL_CRASH_DIR));
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            File filesDir = null;
+            if (ctx != null) {
+                filesDir = ctx.getFilesDir();
+            } else if (AppEnv.baseApp != null && AppEnv.baseApp.dataDir != null) {
+                filesDir = new File(AppEnv.baseApp.dataDir, "files");
+            }
+            if (filesDir != null) {
+                dirs.add(new File(filesDir, PRIVATE_CRASH_DIR));
+            }
+        } catch (Throwable ignored) {
+        }
+        return dirs;
+    }
+
+    private static long pendingPid(String name) {
+        if (name == null || !name.startsWith(MODULE_PENDING_PREFIX)) {
+            return -1L;
+        }
+        String[] parts = name.substring(MODULE_PENDING_PREFIX.length()).split("-", -1);
+        if (parts.length < 3) {
+            return -1L;
+        }
+        try {
+            return Long.parseLong(parts[1]);
+        } catch (Throwable th) {
+            return -1L;
+        }
+    }
+
+    private static CrashRecord findCrashRecord(List<CrashRecord> records, long pid, long notBefore) {
+        if (records == null || pid < 0L) {
+            return null;
+        }
+        CrashRecord best = null;
+        for (int i = 0; i < records.size(); i++) {
+            CrashRecord record = records.get(i);
+            if (record.info.pid != pid) {
+                continue;
+            }
+            if (record.info.timeMillis < notBefore) {
+                continue;
+            }
+            if (best == null || record.info.timeMillis < best.info.timeMillis) {
+                best = record;
+            }
+        }
+        return best;
     }
 
     private static Map<String, String> currentModuleSignatures(List<RemoteModule> modules) {
@@ -1527,7 +1674,8 @@ public class XpInit {
 
 
     private static final class CrashCount {
-        int count;
+        int confirmed;
+        int suspected;
         long timestamp;
     }
 
@@ -1614,14 +1762,14 @@ public class XpInit {
     private static CrashCount parseCrashCount(String raw) {
         String value = raw == null ? "" : raw.trim();
         String[] parts = value.split("@", -1);
-        if (parts.length == 0) {
+        if (parts.length < 3) {
             return null;
         }
         try {
             CrashCount entry = new CrashCount();
-            entry.count = Integer.parseInt(parts[0].trim());
-            entry.timestamp = parts.length > 1 && parts[1].trim().length() > 0
-                    ? Long.parseLong(parts[1].trim()) : 0L;
+            entry.confirmed = Integer.parseInt(parts[0].trim());
+            entry.suspected = Integer.parseInt(parts[1].trim());
+            entry.timestamp = Long.parseLong(parts[2].trim());
             return entry;
         } catch (Throwable th) {
             return null;
@@ -1638,7 +1786,8 @@ public class XpInit {
         try {
             StringBuilder sb = new StringBuilder();
             for (Map.Entry<String, CrashCount> entry : counts.entrySet()) {
-                sb.append(entry.getKey()).append('=').append(entry.getValue().count);
+                sb.append(entry.getKey()).append('=').append(entry.getValue().confirmed);
+                sb.append('@').append(entry.getValue().suspected);
                 sb.append('@').append(entry.getValue().timestamp);
                 sb.append('\n');
             }

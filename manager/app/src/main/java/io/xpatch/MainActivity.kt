@@ -17,8 +17,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import io.xpatch.data.EventLog
-import io.xpatch.data.CrashRecorder
+import io.xpatch.data.CrashStore
+import io.xpatch.data.DiagLog
+import io.xpatch.data.ExitInfoCollector
 import io.xpatch.data.ScopeFileWriter
 import io.xpatch.data.SettingsStore
 import io.xpatch.data.ThemeColor
@@ -47,7 +48,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        CrashRecorder.install(this)
+        CrashStore.migrateLegacy(this)
+        CrashStore.install(this)
+        ExitInfoCollector.collect(this)
+        DiagLog.install(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         handleIntent(intent)
@@ -125,7 +129,7 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         Thread.sleep(3000)
                         ScopeFileWriter(applicationContext).syncAll { message ->
-                            runCatching { EventLog(applicationContext).add(message) }
+                            DiagLog.add(1, 27)
                         }
                     }
                 }.also { it.start() }

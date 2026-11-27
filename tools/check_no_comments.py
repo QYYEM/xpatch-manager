@@ -9,15 +9,17 @@ import sys
 
 CODE_EXTS = {
     ".kt", ".kts", ".java", ".xml", ".gradle", ".ps1", ".pro", ".properties", ".smali", ".py",
+    ".rs",
 }
 
 HASH_EXTS = {".gradle", ".ps1", ".pro", ".properties", ".py"}
-SLASH_EXTS = {".kt", ".kts", ".java", ".smali"}
+SLASH_EXTS = {".kt", ".kts", ".java", ".smali", ".rs"}
 XML_EXTS = {".xml"}
 
 SKIP_DIRS = {
     ".git", "build", "build-alt", "build-app", "build-XPatchManager", "build-stub",
-    ".gradle", ".kotlin", "work", "out", "node_modules", "__pycache__",
+    ".gradle", ".kotlin", "work", "out", "node_modules", "__pycache__", "target",
+    "third_party",
 }
 SKIP_DIR_PREFIXES = ("build-",)
 
@@ -33,7 +35,9 @@ def classify(path: str, line: str) -> str | None:
     text = strip_literals(line)
     stripped = text.strip()
     if ext in SLASH_EXTS:
-        if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+        if stripped.startswith("//") or stripped.startswith("/*"):
+            return "line/block comment"
+        if stripped.startswith("*/") or re.match(r"^\*(\s|$)", stripped):
             return "line/block comment"
         if "/*" in text and "*/" in text and text.find("/*") < text.find("*/"):
             return "inline block comment"
@@ -89,6 +93,9 @@ def scan_staged(root: str) -> list[str]:
     for name in names:
         ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
         if ext not in CODE_EXTS:
+            continue
+        if any(part in SKIP_DIRS or part.startswith(SKIP_DIR_PREFIXES)
+               for part in name.replace("\\", "/").split("/")[:-1]):
             continue
         try:
             diff = subprocess.check_output(

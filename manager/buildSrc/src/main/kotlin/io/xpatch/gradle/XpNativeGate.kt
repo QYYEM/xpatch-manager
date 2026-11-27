@@ -13,6 +13,9 @@ object XpNativeGate {
         "Java_io_xpatch_core_NativeCalls_enable_1io_1redirect_1dobby",
         "Java_io_xpatch_core_NativeCalls_enable_1io_1redirect_1mix",
         "Java_io_xpatch_core_NativeCalls_enable_1io_1redirect_1plt",
+        "Java_io_xpatch_core_NativeCalls_crash_1init",
+        "Java_io_xpatch_core_NativeCalls_crash_1crumb",
+        "Java_io_xpatch_core_NativeCalls_crash_1registerModule",
         "Java_io_xpatch_core_entry_NativeHookBridge_deopt",
         "Java_io_xpatch_core_entry_NativeHookBridge_disableProfileSaver",
         "Java_io_xpatch_core_entry_NativeHookBridge_hookMethod",
@@ -35,6 +38,29 @@ object XpNativeGate {
         "Lio/xpatch/stub/AppEntry;",
         "Lio/xpatch/stub/XpProvider;",
     )
+
+    val EXPECTED_STUB_METHODS: List<String> = listOf(
+        "Lio/xpatch/stub/AppEntry;-><init>()V",
+        "Lio/xpatch/stub/AppEntry;->instantiateClassLoader(Ljava/lang/ClassLoader;Landroid/content/pm/ApplicationInfo;)Ljava/lang/ClassLoader;",
+        "Lio/xpatch/stub/AppEntry;->ensureInjected(Ljava/lang/ClassLoader;Landroid/content/pm/ApplicationInfo;)Z",
+        "Lio/xpatch/stub/AppEntry;->instantiateApplication(Ljava/lang/ClassLoader;Ljava/lang/String;)Landroid/app/Application;",
+        "Lio/xpatch/stub/AppEntry;->instantiateActivity(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Intent;)Landroid/app/Activity;",
+        "Lio/xpatch/stub/AppEntry;->instantiateService(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Intent;)Landroid/app/Service;",
+        "Lio/xpatch/stub/AppEntry;->instantiateReceiver(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Intent;)Landroid/content/BroadcastReceiver;",
+        "Lio/xpatch/stub/AppEntry;->instantiateProvider(Ljava/lang/ClassLoader;Ljava/lang/String;)Landroid/content/ContentProvider;",
+        "Lio/xpatch/stub/XpProvider;-><init>()V",
+        "Lio/xpatch/stub/XpProvider;->onCreate()Z",
+        "Lio/xpatch/stub/XpProvider;->query(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+        "Lio/xpatch/stub/XpProvider;->getType(Landroid/net/Uri;)Ljava/lang/String;",
+        "Lio/xpatch/stub/XpProvider;->insert(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
+        "Lio/xpatch/stub/XpProvider;->delete(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I",
+        "Lio/xpatch/stub/XpProvider;->update(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",
+    )
+
+    val NATIVE_BASELINE_ARM64_SIZE: Long = 447992L
+    val NATIVE_BASELINE_ARM64_SHA256: String = "0c28ade656a06eab804a2710353422b5484b3321a4ebec9317673a7849a9b564"
+    val NATIVE_BASELINE_X86_SIZE: Long = 483832L
+    val NATIVE_BASELINE_X86_SHA256: String = "a68aecf9196946d18c74ab8798f191af58f1ee9cc59aaf61489ca97102101741"
 
     fun isWindows(): Boolean =
         System.getProperty("os.name").orEmpty().lowercase().contains("windows")
@@ -85,6 +111,28 @@ object XpNativeGate {
             .map { line -> line.split(Regex("""\s+""")).last() }
             .distinct()
             .sorted()
+            .toList()
+    }
+
+    fun readSectionNames(readelf: File, so: File, execOps: ExecOperations): List<String> {
+        val out = ByteArrayOutputStream()
+        val result = execOps.exec { spec ->
+            spec.isIgnoreExitValue = true
+            spec.commandLine(readelf.absolutePath, "-S", "-W", so.absolutePath)
+            spec.standardOutput = out
+            spec.errorOutput = out
+        }
+        if (result.exitValue != 0) {
+            throw GradleException(
+                "llvm-readelf 读取失败（exit=${result.exitValue}）：${so.absolutePath}\n" +
+                    XpStubDex.tail(out.toString(Charsets.UTF_8.name()))
+            )
+        }
+        val pattern = Regex("""^\s*\[\s*\d+\]\s+(\S+)""")
+        return out.toString(Charsets.UTF_8.name())
+            .lineSequence()
+            .mapNotNull { pattern.find(it)?.groupValues?.get(1) }
+            .distinct()
             .toList()
     }
 
@@ -168,6 +216,68 @@ object XpNativeGate {
             result.add(descriptor)
         }
         return result.toList()
+    }
+
+    fun readDexMethodDescriptors(dex: File): List<String> {
+        val data = dex.readBytes()
+        if (data.size < 0x70) throw GradleException("dex 头长度不足：${dex.absolutePath}")
+        if (data[0] != 0x64.toByte() || data[1] != 0x65.toByte() ||
+            data[2] != 0x78.toByte() || data[3] != 0x0a.toByte()
+        ) {
+            throw GradleException("不是合法的 dex（magic 不是 dex\\n）：${dex.absolutePath}")
+        }
+        val stringIdsSize = readU4(data, 0x38)
+        val stringIdsOff = readU4(data, 0x3c).toInt()
+        val typeIdsSize = readU4(data, 0x40)
+        val typeIdsOff = readU4(data, 0x44).toInt()
+        val protoIdsSize = readU4(data, 0x48)
+        val protoIdsOff = readU4(data, 0x4c).toInt()
+        val methodIdsSize = readU4(data, 0x58)
+        val methodIdsOff = readU4(data, 0x5c).toInt()
+        fun typeDescriptor(index: Long): String? {
+            if (index < 0L || index >= typeIdsSize) return null
+            val stringIdx = readU4(data, typeIdsOff + index.toInt() * 4)
+            if (stringIdx >= stringIdsSize) return null
+            val stringOff = readU4(data, stringIdsOff + stringIdx.toInt() * 4).toInt()
+            if (stringOff <= 0 || stringOff >= data.size) return null
+            return readDexString(data, stringOff)
+        }
+        fun stringOf(index: Long): String? {
+            if (index < 0L || index >= stringIdsSize) return null
+            val stringOff = readU4(data, stringIdsOff + index.toInt() * 4).toInt()
+            if (stringOff <= 0 || stringOff >= data.size) return null
+            return readDexString(data, stringOff)
+        }
+        val result = LinkedHashSet<String>()
+        for (index in 0 until methodIdsSize.toInt()) {
+            val off = methodIdsOff + index * 8
+            if (off + 8 > data.size) break
+            val classIdx = readU2(data, off)
+            val protoIdx = readU2(data, off + 2)
+            val nameIdx = readU4(data, off + 4)
+            if (protoIdx >= protoIdsSize) continue
+            val classDescriptor = typeDescriptor(classIdx.toLong()) ?: continue
+            val name = stringOf(nameIdx) ?: continue
+            val protoOff = protoIdsOff + protoIdx * 12
+            if (protoOff + 12 > data.size) continue
+            val returnDescriptor = typeDescriptor(readU4(data, protoOff + 4)) ?: continue
+            val parametersOff = readU4(data, protoOff + 8).toInt()
+            val parameters = StringBuilder()
+            if (parametersOff > 0 && parametersOff + 4 <= data.size) {
+                val count = readU4(data, parametersOff).toInt()
+                if (parametersOff + 4 + count * 2 <= data.size) {
+                    for (parameter in 0 until count) {
+                        parameters.append(typeDescriptor(readU2(data, parametersOff + 4 + parameter * 2).toLong()) ?: "")
+                    }
+                }
+            }
+            result.add("$classDescriptor->$name($parameters)$returnDescriptor")
+        }
+        return result.toList()
+    }
+
+    private fun readU2(data: ByteArray, offset: Int): Int {
+        return (data[offset].toInt() and 0xff) or ((data[offset + 1].toInt() and 0xff) shl 8)
     }
 
     private val packagePattern = Regex("""^\s*package\s+([\w.]+)\s*;""", RegexOption.MULTILINE)

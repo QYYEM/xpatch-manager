@@ -83,10 +83,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.xpatch.data.BackupArchive
+import io.xpatch.data.CrashCatalog
+import io.xpatch.data.CrashReport
+import io.xpatch.data.CrashStore
+import io.xpatch.data.DiagLog
 import io.xpatch.data.DownloadCenter
 import io.xpatch.data.EnvInfoCollector
-import io.xpatch.data.EventLog
 import io.xpatch.data.ExportStore
+import io.xpatch.data.HostCrashImporter
 import io.xpatch.data.ManagerRepository
 import io.xpatch.data.ModuleApiStore
 import io.xpatch.data.ModuleUpdate
@@ -167,7 +171,6 @@ fun MainScaffold(
     val context = LocalContext.current
     val repository = remember { ManagerRepository(context) }
     val settingsStore = remember { SettingsStore(context) }
-    val eventLog = remember { EventLog(context) }
     val repoStore = remember { RepoStore(context) }
     val backupArchive = remember { BackupArchive(context) }
     val exportStore = remember { ExportStore(context) }
@@ -214,6 +217,7 @@ fun MainScaffold(
     var pendingLogStream by remember {
         mutableStateOf<(suspend ((String) -> Unit) -> Unit)?>(null)
     }
+    var pendingLogArchive by remember { mutableStateOf<(suspend () -> File)?>(null) }
     val labelCache = remember { java.util.concurrent.ConcurrentHashMap<String, String>() }
     val labelOf: (String) -> String = { packageName ->
         labelCache.getOrPut(packageName) {
@@ -288,6 +292,7 @@ fun MainScaffold(
         catalogRequests.trySend(Unit)
     }
     var settings by remember { mutableStateOf(settingsStore.load()) }
+    var diagLogUnwritable by remember { mutableStateOf(settings.diagLogUnwritable) }
     var onboardingDone by remember { mutableStateOf(settings.onboardingDone) }
     if (!onboardingDone) {
         OnboardingScreen(
@@ -314,7 +319,8 @@ fun MainScaffold(
             startupUpdate = result.release
         }
     }
-    var logs by remember { mutableStateOf(emptyList<String>()) }
+    var crashes by remember { mutableStateOf<List<CrashReport>>(emptyList()) }
+    var crashTick by remember { mutableIntStateOf(0) }
     var repoModules by remember { mutableStateOf<List<RepoStore.RepoModule>>(emptyList()) }
     var repoBusy by remember { mutableStateOf(false) }
     var repoDownloadPkg by remember { mutableStateOf<String?>(null) }
@@ -342,6 +348,9 @@ fun MainScaffold(
         value = withContext(Dispatchers.IO) { onlineStore.downloads() }
     }
     var token by remember { mutableIntStateOf(0) }
+    LaunchedEffect(token) {
+        diagLogUnwritable = withContext(Dispatchers.IO) { settingsStore.load().diagLogUnwritable }
+    }
     val homeSplit by produceState(
         initialValue = HomeSplit(emptyList(), emptyList()),
         patchedApps,
@@ -407,9 +416,7 @@ fun MainScaffold(
             lock.withLock {
                 val result = ScopeFileWriter(context).sync(appPackage, userId)
                 if (!result.ok) {
-                    eventLog.add("作用域同步失败 " + (result.failureText ?: appPackage))
-                    val entries = eventLog.entries()
-                    withContext(Dispatchers.Main) { logs = entries }
+                    DiagLog.add(3, 6)
                 } else if (userId == UserDirectory.currentUserId()) {
                     val version = repository.scopeSyncVersion(appPackage)
                     repository.acknowledgeScopeSync(appPackage, version)
@@ -425,12 +432,6 @@ fun MainScaffold(
             repository.invalidate()
         }
         userRefreshTick++
-        val suffix = if (userId == UserDirectory.currentUserId()) "" else
-            " → " + UserDirectory.labelOf(userId)
-        eventLog.add(
-            (if (inScope) "作用域 + " else "作用域 - ") + modulePackage + " → " + appPackage + suffix,
-        )
-        logs = eventLog.entries()
         token++
     }
 
@@ -482,7 +483,7 @@ fun MainScaffold(
                 )
             }
         }.onSuccess { outcome ->
-            eventLog.add("打包完成 " + outcome.packageName + " · " + outcome.bootDex)
+            DiagLog.add(1, 3)
             patchProgress = 100
             result = outcome
             val record = PatchRecord(
@@ -510,12 +511,11 @@ fun MainScaffold(
             historyTick++
             token++
         }.onFailure {
-            eventLog.add("打包失败 " + it.message)
+            DiagLog.add(3, 3)
             appendLog("失败：" + it.message)
             patchFailure = it.message ?: "未知错误"
         }
         patchRunning = false
-        logs = eventLog.entries()
     }
 
     val apkPicker = rememberLauncherForActivityResult(
@@ -610,15 +610,10 @@ fun MainScaffold(
             }
             busyText = null
             outcome.onSuccess { written ->
-                eventLog.add(
-                    "已备份 " + scopes.size + " 类数据 · " + readableSize(written.bytes) +
-                        if (written.skipped.isEmpty()) "" else " · 跳过 " + written.skipped.size + " 个文件",
-                )
-                logs = eventLog.entries()
+                DiagLog.add(1, 4)
             }.onFailure {
                 withContext(Dispatchers.IO) { exportStore.delete(uri.toString()) }
-                eventLog.add("备份失败 " + (it.message ?: ""))
-                logs = eventLog.entries()
+                DiagLog.add(3, 4)
                 failure = "备份失败：" + (it.message ?: "未知错误")
             }
         }
@@ -678,16 +673,7 @@ fun MainScaffold(
                                 runCatching { backupArchive.restore(File(path)) }
                             }
                             outcome.onSuccess { restored ->
-                                eventLog.add(
-                                    if (restored.ok) {
-                                        "已恢复备份：" + restored.summary
-                                    } else {
-                                        "恢复未完成：" + restored.summary
-                                    },
-                                )
-                                restored.warnings.forEach { warning ->
-                                    eventLog.add("恢复告警 " + warning)
-                                }
+                                DiagLog.add(if (restored.ok) 1 else 3, 5)
                                 val reloaded = settingsStore.load()
                                 settings = reloaded
                                 onThemeModeChange(reloaded.themeMode)
@@ -702,7 +688,6 @@ fun MainScaffold(
                                 historyStore.invalidate()
                                 historyTick++
                                 token++
-                                logs = eventLog.entries()
                                 if (scopeRestored) {
                                     busyText = "正在同步作用域…"
                                     val synced = withContext(Dispatchers.IO) {
@@ -710,22 +695,14 @@ fun MainScaffold(
                                             val current = ScopeStore(context).exportAll()
                                                 .values.flatten().toSet()
                                             val targets = previousTargets + current
-                                            val failed = ScopeFileWriter(context).syncAll(targets) { message ->
-                                                runCatching { eventLog.add(message) }
-                                            }
+                                            val failed = ScopeFileWriter(context).syncAll(targets) { }
                                             targets.size to failed
                                         }
                                     }
                                     synced.onSuccess { (total, failed) ->
-                                        eventLog.add(
-                                            if (failed > 0) {
-                                                "作用域同步完成，失败 " + failed + " 个应用"
-                                            } else {
-                                                "已重新同步 " + total + " 个应用的作用域文件"
-                                            },
-                                        )
+                                        DiagLog.add(if (failed > 0) 3 else 1, 6)
                                     }.onFailure {
-                                        eventLog.add("作用域同步失败 " + (it.message ?: ""))
+                                        DiagLog.add(3, 6)
                                     }
                                     busyText = null
                                 } else {
@@ -738,11 +715,9 @@ fun MainScaffold(
                                 }
                             }.onFailure {
                                 busyText = null
-                                eventLog.add("恢复失败 " + (it.message ?: ""))
-                                logs = eventLog.entries()
+                                DiagLog.add(3, 5)
                                 failure = "恢复失败：" + (it.message ?: "未知错误")
                             }
-                            logs = eventLog.entries()
                             runCatching { File(path).delete() }
                         }
                     }
@@ -785,14 +760,11 @@ fun MainScaffold(
         scope.launch {
             val target = withContext(Dispatchers.IO) { exportStore.saveTarget(uri.toString()) }
             if (target == null) {
-                eventLog.add("导出目录不可写，请重新选择")
-                logs = eventLog.entries()
+                DiagLog.add(3, 7)
                 failure = "无法写入所选目录，请换一个目录"
                 return@launch
             }
             settings = settingsStore.load()
-            eventLog.add("导出目录已设为 " + target.label)
-            logs = eventLog.entries()
             token++
         }
     }
@@ -802,15 +774,25 @@ fun MainScaffold(
     ) { uri ->
         val text = pendingLogText
         val stream = pendingLogStream
+        val archive = pendingLogArchive
         pendingLogText = null
         pendingLogStream = null
+        pendingLogArchive = null
         val name = pendingExportFileName
         pendingExportFileName = null
         if (uri == null) return@rememberLauncherForActivityResult
-        if (text == null && stream == null) return@rememberLauncherForActivityResult
+        if (text == null && stream == null && archive == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
+                    if (archive != null) {
+                        val file = archive()
+                        context.contentResolver.openOutputStream(uri)?.use { output ->
+                            file.inputStream().use { input -> input.copyTo(output) }
+                        }
+                        runCatching { file.delete() }
+                        return@withContext
+                    }
                     val baseName = (name ?: "xpatch-logs").removeSuffix(".zip").removeSuffix(".txt")
                     val extras = buildMap {
                         put(
@@ -853,7 +835,7 @@ fun MainScaffold(
                                 putEntry("logs/" + baseName + ".log", text.orEmpty())
                             }
                             putEntry("environment-info.txt", EnvInfoCollector.collect(context, extras))
-                            io.xpatch.data.CrashRecorder.lastCrashFile(context)?.let { crash ->
+                            CrashStore.lastCrashFile(context)?.let { crash ->
                                 runCatching {
                                     zip.putNextEntry(ZipEntry("last-crash.txt"))
                                     crash.inputStream().use { it.copyTo(zip) }
@@ -864,12 +846,11 @@ fun MainScaffold(
                     }
                 }
             }.onSuccess {
-                eventLog.add("已导出日志包 " + (name ?: ""))
+                DiagLog.add(1, 7)
             }.onFailure {
                 failure = "日志导出失败：写入导出文件失败：" + (it.message ?: "未知错误")
-                eventLog.add("日志导出失败 " + (it.message ?: ""))
+                DiagLog.add(3, 7)
             }
-            logs = eventLog.entries()
         }
     }
 
@@ -910,8 +891,6 @@ fun MainScaffold(
                         logsRuntime.copy(loading = false, error = "日志读取失败", userId = requestUser)
                     }
                 if (loaded?.second == true) {
-                    eventLog.add("运行日志已达单次载入上限（$MAX_LOG_ENTRIES 条 / 约 32 MB），更早的日志未载入")
-                    logs = eventLog.entries()
                 }
             } catch (error: Throwable) {
                 if (requestUser == logsUser) {
@@ -942,6 +921,25 @@ fun MainScaffold(
         if (logsRuntime.userId == logsUser) logStateCache[logsUser] = logsRuntime
     }
 
+    LaunchedEffect(logsUser, crashTick) {
+        val importer = HostCrashImporter(context, logsUser)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                importer.scan(
+                    targets = repository.patchedPackageNames(),
+                    shellReader = if (ShizukuBridge.hasPermission()) {
+                        HostCrashImporter.ShellReader { command -> ShizukuBridge.exec(command) }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+        crashes = withContext(Dispatchers.IO) {
+            runCatching { CrashCatalog.load(context) }.getOrDefault(emptyList())
+        }
+    }
+
     val loadMoreRuntimeLogs: suspend () -> Unit = {
         val current = logsRuntime.snapshot
         if (!logsLoadingMore && current != null && current.hasMore) {
@@ -959,10 +957,6 @@ fun MainScaffold(
                         error = null,
                     )
                     if (truncated) {
-                        eventLog.add(
-                            "运行日志已达单次载入上限（$MAX_LOG_ENTRIES 条 / 约 32 MB），更早的日志未载入",
-                        )
-                        logs = eventLog.entries()
                     }
                 } else {
                     logsRuntime = logsRuntime.copy(
@@ -1014,8 +1008,6 @@ fun MainScaffold(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                eventLog.add("应用与模块刷新失败：" + (error.message ?: "未知错误"))
-                logs = eventLog.entries()
             } finally {
                 if (!catalogNeedsScan && !catalogForceScan) {
                     homeRefreshing = false
@@ -1033,9 +1025,6 @@ fun MainScaffold(
         patchableApps = catalogApps.filter { includeSystem || !it.isSystem }
     }
 
-    LaunchedEffect(token) {
-        logs = withContext(Dispatchers.IO) { eventLog.entries() }
-    }
 
     LaunchedEffect(catalogReady, modules, patchedApps, nav.page) {
         if (!catalogReady) return@LaunchedEffect
@@ -1177,20 +1166,15 @@ fun MainScaffold(
 
     val fallbackModuleInstall: (String, java.io.File, String) -> Unit = { name, file, pkg ->
         if (!InstallHelper.canInstall(context)) {
-            eventLog.add("缺少「安装未知应用」权限，已停止安装 " + name)
             showToast("需要安装权限，请授权后重试")
             installBlocked = InstallBlock(pkg)
-            logs = eventLog.entries()
         } else {
             val launched = runCatching { InstallHelper.openWith(context, file) }.getOrDefault(false)
             if (launched) {
-                eventLog.add("已调起系统安装器安装 " + name + "，请在弹窗中确认")
                 showToast("已调起系统安装器，请在弹窗中确认")
             } else {
-                eventLog.add("没有可用的安装器 " + name)
                 showToast("没有可用的安装器")
             }
-            logs = eventLog.entries()
         }
     }
 
@@ -1200,21 +1184,16 @@ fun MainScaffold(
 
     val fallbackInstall: (PatchService.Outcome) -> Unit = fallback@{ outcome ->
         if (!InstallHelper.canInstall(context)) {
-            eventLog.add("缺少「安装未知应用」权限，已停止安装 " + outcome.packageName)
             showToast("需要安装权限，请授权后重试")
             installBlocked = InstallBlock(outcome.packageName)
-            logs = eventLog.entries()
             return@fallback
         }
         val launched = runCatching { InstallHelper.openWith(context, outcome.apk) }.getOrDefault(false)
         if (launched) {
-            eventLog.add("已调起系统安装器 " + outcome.packageName + "，请在弹窗中确认安装")
             showToast("已调起系统安装器，请在弹窗中确认")
         } else {
-            eventLog.add("没有可用的安装器 " + outcome.packageName)
             showToast("没有可用的安装器")
         }
-        logs = eventLog.entries()
     }
 
     val syncInstalledScope: (String, Collection<Int>) -> Unit = { appPackage, userIds ->
@@ -1227,7 +1206,7 @@ fun MainScaffold(
             }
             val result = runCatching { ScopeFileWriter(context).sync(appPackage, userId) }.getOrNull()
             if (result != null && !result.ok) {
-                eventLog.add("作用域同步失败 " + (result.failureText ?: appPackage))
+                DiagLog.add(3, 6)
             }
         }
         UserPackages.invalidate()
@@ -1244,29 +1223,18 @@ fun MainScaffold(
                 val step = if (outcome.forceOverwrite) {
                     busyText = "正在强行覆盖安装…"
                     val forced = ShizukuInstaller.installForceOverwrite(context, outcome.apk, outcome.packageName)
-                    if (forced is ShizukuInstaller.Result.Success && others.isNotEmpty()) {
-                        val missing = others.toSet() - ShizukuInstaller.ensureExisting(outcome.packageName, others)
-                        if (missing.isNotEmpty()) {
-                            eventLog.add(
-                                "以下用户未能启用 " + outcome.packageName + "：" +
-                                    missing.joinToString("、") { UserDirectory.labelOf(it) },
-                            )
-                        }
-                    }
                     forced
                 } else {
                     ShizukuInstaller.install(context, outcome.apk, outcome.packageName, targets)
                 }
                 when (step) {
                     is ShizukuInstaller.Result.Success -> {
-                        eventLog.add(step.message)
                         showToast(step.message)
                         withContext(Dispatchers.IO) { syncInstalledScope(outcome.packageName, targets) }
                         userRefreshTick++
                         requestCatalogRefresh(true, true)
                     }
                     is ShizukuInstaller.Result.Failure -> {
-                        eventLog.add(step.message)
                         if (outcome.forceOverwrite) {
                             failure = step.message + "\n\n请确认 Shizuku 已授权，或改为普通打包后再安装。"
                         } else {
@@ -1276,10 +1244,8 @@ fun MainScaffold(
                     }
                     ShizukuInstaller.Result.Unavailable -> {
                         if (outcome.forceOverwrite || others.isNotEmpty()) {
-                            eventLog.add("跨用户安装缺少 Shizuku，已停止 " + outcome.packageName)
                             failure = "安装到其他用户需要 Shizuku，当前不可用。\n\n请先安装并授权 Shizuku 后重试，或只选择当前用户。"
                         } else {
-                            eventLog.add("Shizuku 不可用，改用系统安装器 " + outcome.packageName)
                             fallbackInstall(outcome)
                         }
                     }
@@ -1287,7 +1253,6 @@ fun MainScaffold(
             } finally {
                 busyText = null
             }
-            logs = eventLog.entries()
             token++
         }
     }
@@ -1323,13 +1288,9 @@ fun MainScaffold(
             context.packageManager.getPackageInfo(target.packageName, 0)
         }.isSuccess
         if (stillInstalled) {
-            eventLog.add("已取消卸载 " + target.packageName)
-            logs = eventLog.entries()
             pendingInstall = target
             return@rememberLauncherForActivityResult
         }
-        eventLog.add("已卸载 " + target.packageName + "，继续安装")
-        logs = eventLog.entries()
         repository.onPackageChanged(target.packageName)
         requestCatalogRefresh(true, true)
         token++
@@ -1388,7 +1349,6 @@ fun MainScaffold(
                     repoDownloadPkg = null
                     repoDownloadTaskId = null
                     repoDownloadDoneTick++
-                    eventLog.add("已下载 " + event.module.name + "，可在下载管理中安装")
                     showToast("已下载 " + event.module.name + "，请到下载管理安装")
                     token++
                 }
@@ -1396,13 +1356,12 @@ fun MainScaffold(
                 is DownloadCenter.Event.Failed -> {
                     repoDownloadPkg = null
                     repoDownloadTaskId = null
-                    eventLog.add(event.message)
+                    DiagLog.add(3, 10)
                 }
 
                 is DownloadCenter.Event.OnlineReady -> {
                     onlineCapsule = OnlineCapsuleState.DONE
                     onlineDownloadTick++
-                    eventLog.add("已下载原包 " + event.version.packageName + " v" + event.version.version)
                     if (!onlineUseOnlyDownload) {
                         onlineTargetPending?.let { target ->
                             onlineTargetPending = null
@@ -1412,13 +1371,10 @@ fun MainScaffold(
                         onlineUseOnlyDownload = false
                         showToast("原包已保存到下载管理")
                     }
-                    logs = eventLog.entries()
                 }
 
                 is DownloadCenter.Event.OnlineFailed -> {
                     onlineCapsule = OnlineCapsuleState.HIDDEN
-                    eventLog.add("原包下载失败 " + event.version.packageName + " v" + event.version.version)
-                    logs = eventLog.entries()
                 }
             }
         }
@@ -1626,18 +1582,16 @@ fun MainScaffold(
             shizukuReady = shizukuReady,
             shizukuAvailable = shizukuAvailable,
             onRequestShizuku = {
-                val wasReady = shizukuReady
                 shizukuAvailable = ShizukuBridge.isAvailable()
                 shizukuReady = shizukuAvailable && ShizukuBridge.hasPermission()
                 if (shizukuReady) {
-                    if (!wasReady) eventLog.add("Shizuku 已授权")
                     token++
                 } else if (!shizukuAvailable) {
                     failure = "未检测到 Shizuku。请先安装并启动 Shizuku，或使用「打开方式」自行选择安装器。"
                 } else {
                     ShizukuBridge.requestPermission { granted ->
                         shizukuReady = granted
-                        eventLog.add(if (granted) "Shizuku 已授权" else "Shizuku 授权被拒绝")
+                        DiagLog.add(if (granted) 1 else 3, 21)
                         token++
                     }
                 }
@@ -1648,13 +1602,7 @@ fun MainScaffold(
                 shizukuAvailable = ShizukuBridge.isAvailable()
                 shizukuReady = shizukuAvailable && ShizukuBridge.hasPermission()
                 if (shizukuReady != wasReady || shizukuAvailable != wasAvailable) {
-                    eventLog.add(
-                        when {
-                            shizukuReady -> "Shizuku 已授权"
-                            shizukuAvailable -> "Shizuku 可用但未授权"
-                            else -> "未检测到 Shizuku"
-                        },
-                    )
+                    DiagLog.add(if (shizukuReady) 1 else 3, 21)
                 }
                 token++
             },
@@ -1968,24 +1916,37 @@ fun MainScaffold(
                             }
                         },
                         onOpenRepo = {
-                            eventLog.add("正在获取仓库列表…")
+                            DiagLog.add(2, 22)
                             nav.navigate(Page.Repo)
                             if (repoModules.isEmpty() && !repoBusy) {
                                 scope.launch {
                                     repoBusy = true
                                     repoError = null
                                     runCatching { repoStore.fetch() }
-                                        .onSuccess { repoModules = it; eventLog.add("仓库：获取到 " + it.size + " 个模块") }
-                                        .onFailure { repoError = it.message ?: "仓库获取失败"; eventLog.add("仓库获取失败 " + it.message) }
+                                        .onSuccess { repoModules = it
+                                        DiagLog.add(1, 22)
+                                        }
+                                        .onFailure { repoError = it.message ?: "仓库获取失败"
+                                        DiagLog.add(3, 22)
+                                    }
                                     repoBusy = false
                                 }
                             }
                         },
                     )
 
-                    Tab.Logs -> LogsScreen(
+                    Tab.Logs -> Column(modifier = Modifier.fillMaxSize()) {
+                        if (diagLogUnwritable) {
+                            Text(
+                                text = "诊断记录不可写",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
+                            )
+                        }
+                        LogsScreen(
                         runtime = logsRuntime,
-                        operations = logs,
+                        crashes = crashes,
                         state = logsState,
                         labelOf = labelOf,
                         users = users,
@@ -2014,23 +1975,41 @@ fun MainScaffold(
                                 )
                             }
                             loadRuntimeLogs(logsUser)
-                            eventLog.add(
-                                if (cleared.ok) "已清空运行日志 " + cleared.deletedFiles + " 个文件"
-                                else "清空运行日志部分失败 " + cleared.failed.size + " 处",
-                            )
-                            logs = eventLog.entries()
                             cleared
                         },
-                        onClearOperations = {
-                            val ok = eventLog.clear()
-                            if (ok) eventLog.add("已清空操作日志")
-                            logs = eventLog.entries()
+                        onClearCrashes = { own, host ->
+                            val ok = withContext(Dispatchers.IO) {
+                                var success = true
+                                if (own) {
+                                    success = success && runCatching {
+                                        val dir = File(context.noBackupFilesDir, "crash/own")
+                                        !dir.exists() || dir.deleteRecursively()
+                                    }.getOrDefault(false)
+                                }
+                                if (host) {
+                                    val result = runCatching {
+                                        HostCrashImporter(context, logsUser).purge(
+                                            targets = repository.patchedPackageNames(),
+                                            shellReader = if (ShizukuBridge.hasPermission()) {
+                                                HostCrashImporter.ShellReader { command -> ShizukuBridge.exec(command) }
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }.getOrNull()
+                                    success = success && (result?.ok ?: false)
+                                }
+                                success
+                            }
+                            crashTick++
                             ok
                         },
-                        onExport = { fileName, text, stream ->
+                        onRefreshCrashes = { crashTick++ },
+                        onExport = { fileName, text, stream, archive ->
                             pendingExportFileName = fileName
                             pendingLogText = text
                             pendingLogStream = stream
+                            pendingLogArchive = archive
                             logExportLauncher.launch(fileName)
                         },
                         onOpenModule = { group ->
@@ -2073,7 +2052,8 @@ fun MainScaffold(
                                 }
                             }
                         },
-                    )
+                        )
+                    }
 
                     Tab.Settings -> renderSettings(false)
                 }
@@ -2092,14 +2072,14 @@ fun MainScaffold(
                             repoBusy = true
                             repoError = null
                             runCatching { repoStore.fetch() }
-                                .onSuccess { repoModules = it; eventLog.add("仓库：获取到 " + it.size + " 个模块") }
-                                .onFailure { repoError = it.message ?: "仓库获取失败"; eventLog.add("仓库获取失败") }
+                                .onSuccess { repoModules = it
+                                        }
+                                .onFailure { repoError = it.message ?: "仓库获取失败"
+                                    }
                             repoBusy = false
                         }
                     },
                     onOpenDetail = { module ->
-                        runCatching { nav.navigate(Page.RepoDetail(module)) }
-                            .onFailure { eventLog.add("打开详情失败 " + (it.message ?: "")) }
                     },
                     onAction = { module ->
                         scope.launch {
@@ -2111,19 +2091,18 @@ fun MainScaffold(
                                     nav.navigate(Page.RepoDownloads)
                                 } else {
                                     showToast("开始下载 " + module.name)
-                                    eventLog.add("开始下载 " + module.name)
+                                    DiagLog.add(2, 10)
                                     repoDownloadPkg = module.packageName
                                     repoDownloadProgress = 0
                                     repoDownloadTaskId = DownloadCenter.startModule(context, repoStore, module)
                                 }
                             }.onFailure {
                                 repoError = it.message ?: "下载失败"
-                                eventLog.add("下载失败 " + (it.message ?: ""))
+                                DiagLog.add(3, 10)
                                 showToast("下载失败：" + (it.message ?: "未知错误"))
                             }
                             busyText = null
                             repoBusy = false
-                            logs = eventLog.entries()
                             token++
                         }
                     },
@@ -2144,22 +2123,18 @@ fun MainScaffold(
                     },
                     onDelete = { entry ->
                         val ok = runCatching { repoStore.removeDownload(entry.key) }.getOrDefault(false)
-                        eventLog.add(if (ok) "已删除 " + entry.packageName + " v" + entry.version + " 的下载缓存" else "删除失败 " + entry.packageName)
+                        DiagLog.add(if (ok) 1 else 3, 24)
                         showToast(if (ok) "已删除" else "删除失败")
-                        logs = eventLog.entries()
                         token++
                     },
                     onClearAll = {
                         runCatching { repoStore.clearCache() }
-                        eventLog.add("已清空模块下载缓存")
+                        DiagLog.add(1, 24)
                         showToast("已清空模块下载缓存")
-                        logs = eventLog.entries()
                         token++
                     },
                     onOpenRepo = { nav.replace(Page.Repo) },
                     onOpenDetail = { module ->
-                        runCatching { nav.navigate(Page.RepoDetail(module)) }
-                            .onFailure { eventLog.add("打开详情失败 " + (it.message ?: "")) }
                     },
                 )
 
@@ -2169,9 +2144,7 @@ fun MainScaffold(
                     onOpen = { entry -> openOriginal(entry) },
                     onDelete = { entry ->
                         val ok = runCatching { onlineStore.removeDownload(entry.key) }.getOrDefault(false)
-                        eventLog.add(if (ok) "已删除原包 " + entry.name + " v" + entry.version else "删除失败")
                         onlineDownloadTick++
-                        logs = eventLog.entries()
                     },
                 )
 
@@ -2203,7 +2176,6 @@ fun MainScaffold(
                                     runCatching { repoStore.versions(current.module.packageName) }
                                         .onSuccess { detailVersions = it }
                                         .onFailure {
-                                            eventLog.add("获取历史版本失败 " + (it.message ?: ""))
                                             showToast("获取历史版本失败")
                                         }
                                     versionsLoading = false
@@ -2212,7 +2184,7 @@ fun MainScaffold(
                         },
                         onOpenVersion = { version ->
                             showToast("开始下载 " + current.module.name + " v" + version.version)
-                            eventLog.add("开始下载 " + current.module.name + " v" + version.version)
+                            DiagLog.add(2, 10)
                             scope.launch {
                                 repoBusy = true
                                 repoError = null
@@ -2227,12 +2199,11 @@ fun MainScaffold(
                                     )
                                 }.onFailure {
                                     repoError = it.message ?: "下载失败"
-                                    eventLog.add("下载失败 " + (it.message ?: ""))
+                                    DiagLog.add(3, 10)
                                     showToast("下载失败：" + (it.message ?: "未知错误"))
                                 }
                                 busyText = null
                                 repoBusy = false
-                                logs = eventLog.entries()
                                 token++
                             }
                         },
@@ -2251,7 +2222,7 @@ fun MainScaffold(
                                     }
                                 }.onFailure {
                                     repoError = it.message ?: "下载失败"
-                                    eventLog.add("下载失败 " + (it.message ?: ""))
+                                    DiagLog.add(3, 10)
                                 }
                                 busyText = null
                                 repoBusy = false
@@ -2308,8 +2279,6 @@ fun MainScaffold(
                     onForceOverwriteChange = { on ->
                         settingsStore.setForceOverwrite(on)
                         settings = settings.copy(forceOverwrite = on)
-                        eventLog.add(if (on) "已开启强行覆盖安装" else "已关闭强行覆盖安装")
-                        logs = eventLog.entries()
                     },
                     onSignatureModeChange = { mode, level ->
                         settingsStore.setSigMode(mode)
@@ -2346,8 +2315,6 @@ fun MainScaffold(
                         patchRunning = false
                         result = patchService.outcomeOf(record)
                         currentRecordId = record.id
-                        eventLog.add("复用打包产物 " + record.label + " " + record.versionName)
-                        logs = eventLog.entries()
                     },
                     onStart = { options ->
                         scope.launch { startPatch(current.target, options) }
@@ -2487,9 +2454,8 @@ fun MainScaffold(
                             onOpen = { entry -> openOriginal(entry) },
                             onDelete = { entry ->
                                 val ok = runCatching { onlineStore.removeDownload(entry.key) }.getOrDefault(false)
-                                eventLog.add(if (ok) "已删除原包 " + entry.name + " v" + entry.version else "删除失败")
+                                DiagLog.add(if (ok) 1 else 3, 11)
                                 onlineDownloadTick++
-                                logs = eventLog.entries()
                             },
                         )
                     },
@@ -2523,14 +2489,11 @@ fun MainScaffold(
                             busyText = null
                             if (installed) {
                                 UserPackages.invalidate()
-                                eventLog.add("已把管理器安装到 " + UserDirectory.labelOf(userId))
+                                DiagLog.add(1, 13)
                             } else {
-                                eventLog.add(
-                                    "安装管理器到 " + UserDirectory.labelOf(userId) + " 失败，请确认 Shizuku 已授权",
-                                )
+                                DiagLog.add(3, 13)
                             }
                             usersInstalledIn = withContext(Dispatchers.IO) { probeManagerUsers(users) }
-                            logs = eventLog.entries()
                             token++
                         }
                     },
@@ -2589,7 +2552,6 @@ fun MainScaffold(
                     onApiChange = { module, api ->
                         ModuleApiStore(context, scopeUser)
                             .setApi(current.app.packageName, module.packageName, api)
-                        eventLog.add("API ${module.packageName} → ${ModuleApiStore.label(api)}，重启目标应用后生效")
                         token++
                         syncScopeFile(current.app.packageName, scopeUser)
                         RestartCenter.request(
@@ -2609,14 +2571,7 @@ fun MainScaffold(
                                 runCatching { ShizukuBridge.launch(context, current.app.packageName, scopeUser) }
                                     .getOrDefault(false)
                             }
-                            eventLog.add(
-                                when {
-                                    ok -> "已启动 ${current.app.packageName} · " + UserDirectory.labelOf(scopeUser)
-                                    scopeUser != UserDirectory.currentUserId() -> "启动失败：跨用户启动需要 Shizuku"
-                                    !hasEntry -> "启动失败：${current.app.packageName} 没有可启动的入口"
-                                    else -> "启动失败：无法调起 ${current.app.packageName}"
-                                },
-                            )
+                            DiagLog.add(if (ok) 1 else 3, 14)
                             token++
                         }
                     },
@@ -2626,28 +2581,18 @@ fun MainScaffold(
                                 runCatching { ShizukuBridge.forceStop(current.app.packageName, scopeUser) }
                                     .getOrDefault(false)
                             }
-                            eventLog.add(
-                                if (ok) {
-                                    "已强制停止 ${current.app.packageName} · " + UserDirectory.labelOf(scopeUser)
-                                } else {
-                                    "停止失败：请先安装并授权 Shizuku"
-                                },
-                            )
+                            DiagLog.add(if (ok) 1 else 3, 15)
                             token++
                         }
                     },
                     onRestart = {
                         scope.launch {
-                            eventLog.add(
-                                "正在重启 ${current.app.packageName} · " + UserDirectory.labelOf(scopeUser),
-                            )
+                            DiagLog.add(2, 16)
                             val ok = withContext(Dispatchers.IO) {
                                 runCatching { ShizukuBridge.restart(context, current.app.packageName, scopeUser) }
                                     .getOrDefault(false)
                             }
-                            eventLog.add(
-                                if (ok) "已重启 ${current.app.packageName}" else "重启失败：请先安装并授权 Shizuku",
-                            )
+                            DiagLog.add(if (ok) 1 else 3, 16)
                             token++
                         }
                     },
@@ -2659,11 +2604,7 @@ fun MainScaffold(
                                 val ok = withContext(Dispatchers.IO) {
                                     ShizukuBridge.dexopt(current.app.packageName)
                                 }
-                                eventLog.add(
-                                    if (ok) "已开始在后台优化 ${current.app.packageName}，完成后系统会自动生效"
-                                    else "Dexopt 调度失败，请检查 Shizuku 授权",
-                                )
-                                logs = eventLog.entries()
+                                DiagLog.add(if (ok) 1 else 3, 17)
                                 showToast(
                                     if (ok) "已开始在后台优化，可正常使用应用"
                                     else "Dexopt 调度失败，请检查 Shizuku 授权",
@@ -2917,15 +2858,12 @@ fun MainScaffold(
                             historyTick++
                         }
                         appendLog("已导出到 " + exported.path)
-                        eventLog.add("已导出到 " + exported.path)
                         showToast("已导出 " + exported.name)
                     }.onFailure {
                         val msg = "导出失败：" + (it.message ?: "未知错误")
                         appendLog(msg)
-                        eventLog.add(msg)
                         showToast(msg)
                     }
-                    logs = eventLog.entries()
                     token++
                 }
             },
@@ -2934,13 +2872,10 @@ fun MainScaffold(
                 val shared = runCatching { InstallHelper.shareApk(context, outcome.apk) }
                     .getOrDefault(false)
                 if (shared) {
-                    eventLog.add("已调起系统分享 " + outcome.packageName)
                     showToast("已调起系统分享")
                 } else {
-                    eventLog.add("没有可分享安装包的应用 " + outcome.packageName)
                     showToast("没有可分享安装包的应用")
                 }
-                logs = eventLog.entries()
                 result = null
                 patchLog.clear()
             },
@@ -2985,14 +2920,7 @@ fun MainScaffold(
                         UserPackages.invalidate(target)
                         userRefreshTick++
                         requestCatalogRefresh(true, true)
-                        eventLog.add(
-                            if (ok) {
-                                "已安装 " + app.label + " 到 " + UserDirectory.labelOf(target)
-                            } else {
-                                "安装失败 " + app.label + "：" + UserDirectory.labelOf(target)
-                            },
-                        )
-                        logs = eventLog.entries()
+                        DiagLog.add(if (ok) 1 else 3, 20)
                         token++
                     }
                 },

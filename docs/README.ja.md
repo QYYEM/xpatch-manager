@@ -1,16 +1,16 @@
-# XPatch
+﻿# XPatch
 
 <h3 align="center">Root 不要の Android モジュールローディングフレームワーク</h3>
 
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/Android-10%20~%2017-3DDC84?logo=android&logoColor=white">
-  <img alt="Kernel" src="https://img.shields.io/badge/Kernel-FPA-6C5CE7">
+  <img alt="Kernel" src="https://img.shields.io/badge/Kernel-XPatch-6C5CE7">
   <img alt="Language" src="https://img.shields.io/badge/Kotlin%20%7C%20Java-11-7F52FF?logo=kotlin&logoColor=white">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-2F81F7">
 </p>
 
 <p align="center">
-  <a href="../../README.md">简体中文</a> ·
+  <a href="../README.md">简体中文</a> ·
   <a href="README.en.md">English</a> ·
   <a href="README.zh-TW.md">繁體中文</a> ·
   <a href="README.ja.md">日本語</a>
@@ -30,9 +30,11 @@ Xposed 形式のモジュールをアプリに読み込ませるフレームワ�
 | | |
 |---|---|
 | **Root 不要** | 注入は再パッケージ後のアプリ内で完結。インストール経路として Shizuku を任意で利用可能 |
+| **独自カーネル** | ネイティブ層は C++ と Rust で実装。ART フックとインラインフックはオープンソースの LSPlant と Dobby を利用 |
 | **インプレース注入** | 影響する zip エントリのみを書き換え、APK 全体を再構築しない |
 | **上書きインストール** | 旧フレームワークの注入層を検出・除去し、再署名して上書きインストール |
 | **完全なモジュール機能** | Java / Native メソッドフック、deopt、モジュール同梱のネイティブライブラリとリソース |
+| **モジュール API 段階** | モジュールの API 形態に応じて Legacy と libxposed のラッパー層を自動で切り替え |
 | **マルチプロセス安全** | メインプロセスと子プロセスの同時初期化に対応 |
 | **検証可能** | ART オフライン検証プローブを内蔵し、インストール前に成果物を確認できる |
 
@@ -64,22 +66,38 @@ Xposed 形式のモジュールをアプリに読み込ませるフレームワ�
 ## ビルド
 
 ```powershell
-./runtime/build-java.ps1
+# 1. マネージャー APK をビルド：Gradle が両 ABI の hook_core.so をコンパイルし、runtime.dex / file_provider.dex を生成
+cd manager
+./gradlew.bat :app:assembleRelease
+cd ..
 
-python ./tools/repack.py app-base.apk build/classes.dex
-./tools/sign.ps1 -In build/app-repacked.apk -Out build/app-signed.apk `
-    -Keystore ./release.p12 -Alias release
+# 2. 注入して署名（signApk は固定パス manager/build-app/outputs/apk/signed/app-signed.apk に出力）
+python ./tools/repack.py app-base.apk manager/build-app/generated/xp-assets/xp/runtime.dex
+./manager/gradlew.bat -p manager :app:signApk `
+    -Pxp.sign.input=build/app-repacked.apk `
+    -Pxp.sign.output=build/app-signed.apk `
+    -Pxp.sign.keystore=./release.p12 -Pxp.sign.alias=release -Pxp.sign.storePass=<パスワード>
 ```
 
-Android SDK、JDK 17+、Gradle が必要です。詳細は [`build.md`](build.md) を参照。
+Android SDK、JDK 17+ と同梱の Gradle wrapper（9.7.1）が必要です。Gradle の事前インストールは不要です。
+詳細は [`build.md`](build.md) を参照。
+
+## コントリビュート
+
+Issue と Pull Request を歓迎します。不具合報告には端末モデル、Android のバージョン、
+再現手順、関連ログを添えてください。カーネルや注入フローに関わる変更は、
+まず Issue で方針をご相談ください。ブランチとコミット規約は
+[`CONTRIBUTING.md`](CONTRIBUTING.md) を参照してください。
 
 ## 謝辞
 
-本プロジェクトのカーネルは **FPA**（`fun.fpa`）を基盤としています。また LSPatch、
-NPatch、LSPosed、Dobby、LSPlant、XposedBridge、libxposed、AndroidLiquidGlass、
-Miuix、Shizuku などのオープンソースプロジェクトに支えられています。
+XPatch のネイティブカーネルとモジュール API ラッパー層は、オープンソースの
+**FPA**（`fun.fpa`）のコードを基に、本プロジェクト独自の実装へと再構築したものです。
+また LSPatch、NPatch、LSPosed、LSPlant、Dobby、XposedBridge、libxposed、
+AndroidLiquidGlass、Miuix、Shizuku などのオープンソースプロジェクトに
+支えられています。詳細は [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md) を参照してください。
 
-完全なリスト・ライセンス・改変内容は [`ACKNOWLEDGEMENTS.md`](../ACKNOWLEDGEMENTS.md) を参照。
+完全なリスト・ライセンス・改変内容は [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md) を参照。
 
 ## ライセンス
 

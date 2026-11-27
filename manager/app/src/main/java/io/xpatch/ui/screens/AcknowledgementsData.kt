@@ -18,12 +18,12 @@ internal object AcknowledgementsData {
 
     const val CONTRIBUTORS_NOTE = "特别感谢所有提供建议的小伙伴"
 
-    const val FULL_LIST_URL = UpdateChecker.REPO_URL + "/blob/main/ACKNOWLEDGEMENTS.md"
+    const val FULL_LIST_URL = UpdateChecker.REPO_URL + "/blob/main/docs/ACKNOWLEDGEMENTS.md"
 
     val entries: List<AcknowledgementEntry> = listOf(
         AcknowledgementEntry(
             "FPA（fun.fpa）",
-            "闭源，版权归其作者 · 优秀的内核架构",
+            "GPL-3.0 · 本项目原生内核与模块 API 封装层的基础",
         ),
         AcknowledgementEntry(
             "LSPatch",

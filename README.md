@@ -1,4 +1,4 @@
-# XPatch
+﻿# XPatch
 
 <p align="center">
   <b>免 Root 的 Android 模块加载框架</b><br/>
@@ -7,12 +7,12 @@
 
 <p align="center">
   <a href="#-兼容性"><img alt="Platform" src="https://img.shields.io/badge/Android-10%20~%2017-3DDC84?logo=android&logoColor=white"></a>
-  <a href="#-致谢"><img alt="Kernel" src="https://img.shields.io/badge/Kernel-FPA-6C5CE7"></a>
+  <a href="#-致谢"><img alt="Kernel" src="https://img.shields.io/badge/Kernel-XPatch-6C5CE7"></a>
   <a href="#-构建"><img alt="Language" src="https://img.shields.io/badge/Kotlin%20%7C%20Java-11-7F52FF?logo=kotlin&logoColor=white"></a>
   <a href="#-构建"><img alt="Build" src="https://img.shields.io/badge/Build-Gradle-02303A?logo=gradle&logoColor=white"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-MIT-2F81F7"></a>
   <a href="#-状态"><img alt="Status" src="https://img.shields.io/badge/Status-active-2EA043"></a>
-  <a href="CONTRIBUTING.md"><img alt="PRs" src="https://img.shields.io/badge/PRs-welcome-brightgreen"></a>
+  <a href="docs/CONTRIBUTING.md"><img alt="PRs" src="https://img.shields.io/badge/PRs-welcome-brightgreen"></a>
 </p>
 
 <p align="center">
@@ -34,9 +34,11 @@ XPatch 让应用在不 Root、不刷机、不安装 Magisk / LSPosed 的前提�
 | | |
 |---|---|
 | **免 Root** | 注入发生在重打包后的应用内，不依赖任何提权组件；可选接入 Shizuku 作为安装通道 |
+| **自研内核** | 原生层以 C++ 与 Rust 编写，ART Hook 与内联 Hook 分别依托 LSPlant、Dobby 两个开源后端 |
 | **原位注入** | 采用 zip 原位替换（In-place patching），只改写受影响条目，不重建整个 APK；产物体积与原包基本一致 |
 | **覆盖安装** | 支持与其它补丁方案共存迁移，剥离旧注入层后按同一签名重签，安装即覆盖，本地数据保留 |
 | **完整模块能力** | Java / Native 方法 Hook、deopt、模块自带原生库与资源 |
+| **模块 API 分级** | 按模块的 API 形态自动切换 Legacy 与 libxposed 封装层，兼容不同世代的模块 |
 | **多进程安全** | 主进程与子进程并发初始化互不破坏 |
 | **可验证** | 内置 ART 离线校验探针，安装前即可确认产物能被系统接受 |
 
@@ -72,42 +74,56 @@ flowchart LR
 
 ```
 XPatch/
-├── runtime/          # 内核源码（Java + smali）
+├── native-core/      # 原生内核源码（C++ + Rust），第三方依赖以源码内置
+├── runtime/          # 运行时内核源码（Java）
 ├── manager/          # 管理器：stub 引导桩 + Compose 应用
 ├── tools/            # 注入、签名、交付门禁、dex 校验
-├── docs/             # 架构、构建、兼容性、模块 API、多语言说明
-└── build/            # 构建产物（不入库）
+├── docs/             # 文档：构建、架构约定、致谢、版本适配说明
+└── README.md         # 仓库入口
 ```
+
+仓库根只保留 `README.md`（GitHub 首页入口）与协议/配置，其余文档统一在 `docs/`。依赖（LSPlant、Dobby）以源码内置在
+`native-core/third_party/`，由 CMake 一并构建。工具链（JDK / Gradle home / Android SDK / Rust）
+统一装在共享根 `D:\dev`，全项目复用，不进仓库。
 
 ## 🛠 构建
 
 ```powershell
-# 编译内核
-./runtime/build-java.ps1
+# 1. 构建管理器 APK：Gradle 从源码编译两个 ABI 的 hook_core.so，并生成 runtime.dex / file_provider.dex
+cd manager
+./gradlew.bat :app:assembleRelease
+cd ..
 
-# 注入并签名
-python ./tools/repack.py app-base.apk build/classes.dex
-./tools/sign.ps1 -In build/app-repacked.apk -Out build/app-signed.apk `
-    -Keystore ./release.p12 -Alias release
+# 2. 注入并签名（signApk 产出固定路径 manager/build-app/outputs/apk/signed/app-signed.apk）
+python ./tools/repack.py app-base.apk manager/build-app/generated/xp-assets/xp/runtime.dex
+./manager/gradlew.bat -p manager :app:signApk `
+    -Pxp.sign.input=build/app-repacked.apk `
+    -Pxp.sign.output=build/app-signed.apk `
+    -Pxp.sign.keystore=./release.p12 -Pxp.sign.alias=release -Pxp.sign.storePass=<口令>
 ```
 
-依赖 Android SDK、JDK 17+ 与 Gradle。详见 [`docs/build.md`](docs/build.md)。
+依赖 Android SDK、NDK、CMake/Ninja、Rust 工具链（含 `cargo-ndk` 与 android target）与 JDK 17+；
+Gradle 由仓库内 wrapper 提供（固定 9.7.1），无需预装；
+`assembleRelease` 会依次跑 `cargoCrashCore*` → `cmakeHookCore*` → `stageHookCoreAssets`，最后由
+`:app:checkReleaseAssets` 校验 `.so` 与源码产物一致，不一致即失败。原生内核的任务链、工具链解析与
+基线哈希见 [`docs/native-core-README.md`](docs/native-core-README.md)，完整流程见 [`docs/build.md`](docs/build.md)。
 
-## 📊 状态
+## 🤝 参与贡献
 
-| 组件 | 状态 |
-|---|---|
-| 内核（Kernel） | 稳定 · Android 17 真机验证 |
-| Hook 引擎 | 稳定 |
-| 模块加载器（类 / 资源 / 原生库） | 稳定 |
-| 管理器（注入 / 作用域 / 签名 / 日志） | 稳定 |
+**Issue**：使用中遇到问题、发现异常行为，或对功能有建议，都欢迎提交
+[Issue](https://github.com/xunyyds/xpatch-manager/issues)。提交前请尽量说明设备型号、
+Android 版本、复现步骤与相关日志，这样能大幅加快定位。
+
+**Pull Request**：欢迎有能力、有意愿的开发者参与共建。修复缺陷、完善适配、
+改进界面与文档的 PR 都欢迎；涉及内核与注入流程的改动，请先在 Issue 里沟通方案。
+分支约定、提交信息格式与代码风格见 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md)。
 
 ## 🙏 致谢
 
-XPatch 的内核基于 **FPA**（`fun.fpa`）的架构与实现；同时受益于 LSPatch、NPatch、LSPosed、
-Dobby、LSPlant、XposedBridge、libxposed、AndroidLiquidGlass、Miuix、Shizuku 等开源项目。
-
-完整清单、许可与修改说明见 [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md)。
+XPatch 的原生内核与模块 API 封装层基于 **FPA**（`fun.fpa`）的开源代码重构而来，
+并在其基础上改造为本项目自己的实现；同时受益于 LSPatch、NPatch、LSPosed、LSPlant、
+Dobby、XposedBridge、libxposed、AndroidLiquidGlass、Miuix、Shizuku 等开源项目。
+更多说明见 [`docs/ACKNOWLEDGEMENTS.md`](docs/ACKNOWLEDGEMENTS.md)。
 
 ## ⚖️ 许可与声明
 

@@ -14,7 +14,7 @@ object PermissionCenter {
 
     enum class Kind { RUNTIME, SETTINGS_PAGE, SHIZUKU, DECLARED }
 
-    enum class Id { STORAGE, ALL_FILES, INSTALL, APP_LIST, SHIZUKU }
+    enum class Id { STORAGE, ALL_FILES, INSTALL, APP_LIST, USAGE_ACCESS, SHIZUKU }
 
     data class Item(
         val id: Id,
@@ -83,6 +83,15 @@ object PermissionCenter {
         )
         add(
             Item(
+                id = Id.USAGE_ACCESS,
+                title = "使用情况访问",
+                reason = "读取已注入应用的崩溃与 ANR 退出记录",
+                granted = ExitInfoCollector.hasUsageAccess(context),
+                kind = Kind.SETTINGS_PAGE,
+            ),
+        )
+        add(
+            Item(
                 id = Id.SHIZUKU,
                 title = "Shizuku",
                 reason = if (shizukuAvailable) {
@@ -130,5 +139,16 @@ object PermissionCenter {
             Uri.parse("package:" + context.packageName),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching { context.startActivity(intent) }.isSuccess
+    }
+
+    fun openUsageAccess(context: Context): Boolean {
+        val direct = Intent(
+            Settings.ACTION_USAGE_ACCESS_SETTINGS,
+            Uri.parse("package:" + context.packageName),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(direct) }.isSuccess) return true
+        val list = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(list) }.isSuccess
     }
 }

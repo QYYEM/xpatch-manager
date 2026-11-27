@@ -67,10 +67,10 @@ internal object DisclaimerData {
         DisclaimerSection(
             "第三方组件与许可",
             listOf(
-                "本软件自身代码以 MIT 许可发布；所依赖的内核与组件（FPA、LSPatch、NPatch、LSPlant、Dobby、" +
+                "本软件自身代码以 MIT 许可发布；所依赖的组件（LSPatch、NPatch、LSPlant、Dobby、" +
                     "XposedBridge、libxposed、Shizuku、Miuix 等）版权归各自作者所有，不在 MIT 授权范围内。",
-                "兼容签名材料仅用于对已被其他方案处理过的应用做覆盖安装，均取自上游公开发行包。" +
-                    "若你是相关权利人并有异议，请通过文末联系方式告知，我们会及时处理。完整清单见仓库 ACKNOWLEDGEMENTS.md。",
+                "兼容签名材料仅用于对已被其他方案处理过的应用做覆盖安装。",
+                "若你是相关权利人并有异议，请通过文末联系方式告知，我们会及时处理。完整清单见仓库 docs/ACKNOWLEDGEMENTS.md。",
             ),
         ),
         DisclaimerSection(

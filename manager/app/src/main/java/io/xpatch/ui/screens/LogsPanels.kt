@@ -55,7 +55,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.xpatch.data.CrashCatalog
+import io.xpatch.data.CrashReport
 import io.xpatch.data.RuntimeLogStore
+import java.io.File
 import io.xpatch.ui.components.BottomSheet
 import io.xpatch.ui.components.DialogAction
 import io.xpatch.ui.components.SegmentedControl
@@ -291,7 +294,7 @@ internal fun ClearConfirmDialog(
 ) {
     XPatchDialog(
         onDismiss = onDismiss,
-        title = if (tab == LogsTab.Runtime) "清空运行日志？" else "清空操作日志？",
+        title = if (tab == LogsTab.Runtime) "清空运行日志？" else "清空崩溃记录？",
         actions = listOf(
             DialogAction("取消", onClick = onDismiss),
             DialogAction("确认清空", destructive = true, onClick = onConfirm),
@@ -466,9 +469,10 @@ internal fun buildExportOptions(
     ordered: List<RuntimeLogStore.Entry>,
     totalLoaded: Int,
     loadedEntries: List<RuntimeLogStore.Entry>,
-    filteredOperations: List<String>,
-    allOperations: List<String>,
+    filteredCrashes: List<CrashReport>,
+    allCrashes: List<CrashReport>,
     store: RuntimeLogStore,
+    crashArchive: suspend (List<CrashReport>, String) -> File,
     fullExport: (suspend (write: (String) -> Unit) -> Unit)? = null,
 ): List<LogExportOption> {
     val stamp = System.currentTimeMillis()
@@ -500,20 +504,24 @@ internal fun buildExportOptions(
             },
         )
     } else {
+        val filteredName = "xpatch-crash-filtered-$stamp.zip"
+        val allName = "xpatch-crash-all-$stamp.zip"
         listOf(
             LogExportOption(
                 label = "导出当前筛选结果",
-                description = "共 " + filteredOperations.size + " 条，按当前筛选；zip 内含环境信息",
-                fileName = "xpatch-operations-filtered-$stamp.zip",
-                build = { filteredOperations.joinToString("\n") },
-                hasContent = filteredOperations.isNotEmpty(),
+                description = "共 " + filteredCrashes.size + " 条，按当前筛选；zip 内含 manifest.json",
+                fileName = filteredName,
+                build = { "" },
+                hasContent = filteredCrashes.isNotEmpty(),
+                archive = { crashArchive(filteredCrashes, filteredName) },
             ),
             LogExportOption(
-                label = "导出全部已加载操作日志",
-                description = "共 " + allOperations.size + " 条，忽略筛选；zip 内含环境信息",
-                fileName = "xpatch-operations-loaded-$stamp.zip",
-                build = { allOperations.joinToString("\n") },
-                hasContent = allOperations.isNotEmpty(),
+                label = "导出全部崩溃记录",
+                description = "共 " + allCrashes.size + " 条，忽略筛选；zip 内含 manifest.json",
+                fileName = allName,
+                build = { "" },
+                hasContent = allCrashes.isNotEmpty(),
+                archive = { crashArchive(allCrashes, allName) },
             ),
         )
     }
@@ -526,14 +534,16 @@ internal data class ClearScope(
 internal fun clearScope(
     tab: LogsTab,
     runtime: RuntimeLogsState,
-    operations: List<String>,
+    usage: CrashCatalog.Usage,
     base: LogsBase?,
 ): ClearScope {
-    if (tab == LogsTab.Operations) {
+    if (tab == LogsTab.Crashes) {
         return ClearScope(
             listOf(
-                "只清除 XPatch 保存在本机的操作记录，共 " + operations.size + " 条。",
-                "不会删除磁盘上的运行日志文件，也不影响其它应用。",
+                "只删除本机保存的崩溃记录，共 " + usage.count + " 条（管理器 " +
+                    usage.ownCount + " 条，宿主 " + usage.hostCount + " 条）。",
+                "同时清理已装应用设备侧的 .crash 与 xpatch-crash 原始文件，应用私有目录需 Shizuku 才能删除。",
+                "不会删除运行日志，也不影响其它应用的数据。",
                 "清空后不可恢复。",
             ),
         )
@@ -599,26 +609,26 @@ internal data class ClearRuntimeGroup(
 @Composable
 internal fun ClearLogsSheet(
     groups: List<ClearRuntimeGroup>,
-    operationsCount: Int,
-    operationsBytes: Long,
-    crashCount: Int,
-    crashBytes: Long,
+    ownCrashCount: Int,
+    ownCrashBytes: Long,
+    hostCrashCount: Int,
+    hostCrashBytes: Long,
     onDismiss: () -> Unit,
-    onConfirm: (targets: Set<String>, clearOperations: Boolean, clearCrashes: Boolean) -> Unit,
+    onConfirm: (targets: Set<String>, clearOwn: Boolean, clearHost: Boolean) -> Unit,
 ) {
     var selectedTargets by remember { mutableStateOf(setOf<String>()) }
-    var clearOperations by remember { mutableStateOf(false) }
-    var clearCrashes by remember { mutableStateOf(false) }
+    var clearOwn by remember { mutableStateOf(false) }
+    var clearHost by remember { mutableStateOf(false) }
     var expandedRuntime by remember { mutableStateOf(true) }
-    var expandedOps by remember { mutableStateOf(false) }
-    var expandedCrash by remember { mutableStateOf(false) }
+    var expandedOwn by remember { mutableStateOf(false) }
+    var expandedHost by remember { mutableStateOf(false) }
 
     val totalBytes = groups.filter { it.target in selectedTargets }.sumOf { it.bytes } +
-        (if (clearOperations) operationsBytes else 0L) +
-        (if (clearCrashes) crashBytes else 0L)
+        (if (clearOwn) ownCrashBytes else 0L) +
+        (if (clearHost) hostCrashBytes else 0L)
     val selectedCount = selectedTargets.size +
-        (if (clearOperations) 1 else 0) +
-        (if (clearCrashes) 1 else 0)
+        (if (clearOwn) 1 else 0) +
+        (if (clearHost) 1 else 0)
 
     BottomSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth()) {
@@ -682,16 +692,16 @@ internal fun ClearLogsSheet(
             }
 
             ClearSection(
-                title = "操作日志",
-                summary = operationsCount.toString() + " 条 · " + formatBytes(operationsBytes),
-                checked = clearOperations,
-                enabled = operationsCount > 0,
-                expanded = expandedOps,
-                onToggleCheck = { clearOperations = !clearOperations },
-                onToggleExpand = { expandedOps = !expandedOps },
+                title = "管理器崩溃",
+                summary = ownCrashCount.toString() + " 个文件 · " + formatBytes(ownCrashBytes),
+                checked = clearOwn,
+                enabled = ownCrashCount > 0,
+                expanded = expandedOwn,
+                onToggleCheck = { clearOwn = !clearOwn },
+                onToggleExpand = { expandedOwn = !expandedOwn },
             ) {
                 Text(
-                    "记录管理器自己的操作（安装、打包、设置变更）。清理后不影响运行日志。",
+                    "XPatch 自身崩溃与异常退出留下的记录，保存在本机。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -699,16 +709,16 @@ internal fun ClearLogsSheet(
             }
 
             ClearSection(
-                title = "崩溃记录",
-                summary = crashCount.toString() + " 个文件 · " + formatBytes(crashBytes),
-                checked = clearCrashes,
-                enabled = crashCount > 0,
-                expanded = expandedCrash,
-                onToggleCheck = { clearCrashes = !clearCrashes },
-                onToggleExpand = { expandedCrash = !expandedCrash },
+                title = "宿主崩溃",
+                summary = hostCrashCount.toString() + " 个文件 · " + formatBytes(hostCrashBytes),
+                checked = clearHost,
+                enabled = hostCrashCount > 0,
+                expanded = expandedHost,
+                onToggleCheck = { clearHost = !clearHost },
+                onToggleExpand = { expandedHost = !expandedHost },
             ) {
                 Text(
-                    "管理器自身崩溃时留下的堆栈，排查完可以删。",
+                    "从被注入应用导入的崩溃记录，清理时一并删除设备侧原始文件。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -729,7 +739,7 @@ internal fun ClearLogsSheet(
                 TextButton(onClick = onDismiss) { Text("取消") }
                 Spacer(Modifier.width(4.dp))
                 Button(
-                    onClick = { onConfirm(selectedTargets, clearOperations, clearCrashes) },
+                    onClick = { onConfirm(selectedTargets, clearOwn, clearHost) },
                     enabled = selectedCount > 0,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,

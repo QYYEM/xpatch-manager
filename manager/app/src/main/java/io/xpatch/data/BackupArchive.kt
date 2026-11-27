@@ -24,7 +24,7 @@ class BackupArchive(private val context: Context) {
         SIGNATURES("signatures", "签名", "默认签名档与自定义证书文件"),
         HISTORY("history", "打包历史与导出记录", "每次打包的参数、产物信息与导出位置"),
         ARTIFACTS("artifacts", "打包产物", "历史记录对应的 APK 文件，需同时备份打包历史"),
-        LOGS("logs", "操作日志与崩溃记录", "管理器操作记录与崩溃堆栈"),
+        LOGS("logs", "崩溃记录", "管理器与宿主的崩溃报告"),
         RUNTIME("runtime", "运行日志", "目标应用目录下的模块日志，只备份不还原"),
         CACHE("cache", "仓库缓存", "模块仓库索引与模块说明"),
         ;
@@ -153,12 +153,8 @@ class BackupArchive(private val context: Context) {
                     putFile(ARTIFACTS_PREFIX + artifact.recordId + "/" + safeName(artifact.file.name), artifact.file)
                 }
             }
-            planned.operations?.let {
-                onProgress("正在写入操作日志")
-                putText(OPERATIONS_DOC, it)
-            }
-            planned.crashes.forEach { file ->
-                putFile(CRASH_PREFIX + safeName(file.name), file)
+            planned.crashes.forEach { (entry, file) ->
+                putFile(CRASH_PREFIX + entry, file)
             }
             if (planned.runtime.isNotEmpty()) {
                 onProgress("正在写入运行日志 " + planned.runtime.size + " 个文件")
@@ -258,22 +254,15 @@ class BackupArchive(private val context: Context) {
                     warnings += "备份只含打包产物，缺少打包历史，产物未还原"
                 }
 
-                textOf(OPERATIONS_DOC)?.let { text ->
-                    onProgress("正在恢复操作日志")
-                    if (!runCatching { EventLog(context).restore(text) }.getOrDefault(false)) {
-                        warnings += "操作日志：写入失败"
-                    }
-                }
-
                 val crashes = HashMap<String, ByteArray>()
                 extracted.files.forEach { (entry, staged) ->
                     if (!entry.startsWith(CRASH_PREFIX)) return@forEach
                     val name = entry.removePrefix(CRASH_PREFIX)
-                    if (name.isBlank() || name.contains('/')) return@forEach
+                    if (name.isBlank()) return@forEach
                     runCatching { staged.readBytes() }.getOrNull()?.let { crashes[name] = it }
                 }
-                if (extracted.files.containsKey(OPERATIONS_DOC) || crashes.isNotEmpty()) {
-                    summary += "崩溃记录 " + CrashRecorder.restore(context, crashes) + " 个"
+                if (crashes.isNotEmpty()) {
+                    summary += "崩溃记录 " + CrashStore.restore(context, crashes) + " 个"
                 }
 
                 textOf(CACHE_INDEX_DOC)?.let { text ->
@@ -515,8 +504,7 @@ class BackupArchive(private val context: Context) {
         val signatureBins: List<File>,
         val history: String?,
         val artifacts: List<Artifact>,
-        val operations: String?,
-        val crashes: List<File>,
+        val crashes: List<Pair<String, File>>,
         val runtime: List<RuntimeLog>,
         val cacheIndex: String?,
         val readmes: List<File>,
@@ -527,10 +515,7 @@ class BackupArchive(private val context: Context) {
             put(Scope.SIGNATURES.key, signatureBins.size + if (signatures == null) 0 else 1)
             put(Scope.HISTORY.key, if (history == null) 0 else 1)
             put(Scope.ARTIFACTS.key, artifacts.size)
-            put(
-                Scope.LOGS.key,
-                crashes.size + (if (operations == null) 0 else 1),
-            )
+            put(Scope.LOGS.key, crashes.size)
             put(Scope.RUNTIME.key, runtime.size)
             put(Scope.CACHE.key, readmes.size + (if (cacheIndex == null) 0 else 1))
         }
@@ -549,10 +534,7 @@ class BackupArchive(private val context: Context) {
             put(Scope.ARTIFACTS, Usage(artifacts.sumOf { it.file.length() }, artifacts.size))
             put(
                 Scope.LOGS,
-                Usage(
-                    crashes.sumOf { it.length() } + (operations?.toByteArray()?.size?.toLong() ?: 0L),
-                    crashes.size + if (operations == null) 0 else 1,
-                ),
+                Usage(crashes.sumOf { it.second.length() }, crashes.size),
             )
             put(Scope.RUNTIME, Usage(runtime.sumOf { it.file.length() }, runtime.size))
             put(
@@ -582,8 +564,7 @@ class BackupArchive(private val context: Context) {
             },
             history = if (Scope.HISTORY in scopes) historyStore.snapshot() else null,
             artifacts = if (wantsArtifacts) existingArtifacts(historyStore) else emptyList(),
-            operations = if (Scope.LOGS in scopes) EventLog(context).snapshot() else null,
-            crashes = if (Scope.LOGS in scopes) CrashRecorder.snapshot(context) else emptyList(),
+            crashes = if (Scope.LOGS in scopes) crashEntries() else emptyList(),
             runtime = if (Scope.RUNTIME in scopes) runtimeLogs() else emptyList(),
             cacheIndex = if (Scope.CACHE in scopes) repo.snapshotIndex() else null,
             readmes = if (Scope.CACHE in scopes) {
@@ -601,6 +582,19 @@ class BackupArchive(private val context: Context) {
             if (record.hasArtifact()) out += Artifact(record.id, record.artifactFile())
         }
         return out
+    }
+
+    private fun crashEntries(): List<Pair<String, File>> {
+        val root = File(context.noBackupFilesDir, "crash")
+        val out = ArrayList<Pair<String, File>>()
+        listOf("own", "host").forEach { branch ->
+            val dir = File(root, branch)
+            dir.walkTopDown().filter { it.isFile }.forEach { file ->
+                val relative = file.relativeTo(root).path.replace('\\', '/')
+                out += relative to file
+            }
+        }
+        return out.sortedBy { it.first }
     }
 
     private fun runtimeLogs(): List<RuntimeLog> {
@@ -639,7 +633,6 @@ class BackupArchive(private val context: Context) {
         const val SCOPE_DOC = "scope.json"
         const val SIGNATURES_DOC = "signatures.json"
         const val HISTORY_DOC = "history/patch-history.json"
-        const val OPERATIONS_DOC = "logs/operations.log"
         const val CACHE_INDEX_DOC = "cache/repo-cache.json"
 
         const val SIGNATURES_PREFIX = "signatures/"

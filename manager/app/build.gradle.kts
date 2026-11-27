@@ -12,6 +12,7 @@ android {
     namespace = "io.xpatch"
     compileSdk = xpCompileSdk
     buildToolsVersion = xpBuildToolsVersion
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "io.xpatch"
@@ -62,6 +63,8 @@ android {
     }
 }
 
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/xp-assets").get().asFile)
+
 dependencies {
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.activity:activity-compose:1.12.4")
@@ -83,6 +86,7 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.4") {
         exclude(group = "org.jetbrains.compose.material3", module = "material3-window-size-class")
     }
+    testImplementation("junit:junit:4.13.2")
 }
 
 configurations.all {
@@ -92,4 +96,4 @@ configurations.all {
     }
 }
 
-registerXpTasks(xpCompileSdk, xpBuildToolsVersion)
+registerXpTasks(xpCompileSdk, xpBuildToolsVersion, androidComponents.sdkComponents.ndkDirectory.map { it.asFile })

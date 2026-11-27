@@ -1,0 +1,13 @@
+build/
+build-*/
+target/
+target-*/
+*.so
+*.o
+*.a
+*.dex
+*.apk
+*.idsig
+*.log
+__pycache__/
+*.pyc

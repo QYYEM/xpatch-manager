@@ -136,9 +136,7 @@ object RestartCenter {
                 _bannerHidden.value = false
             }
             persist()
-            runCatching { EventLog(context).add("已重启 " + packageName) }
         } else {
-            runCatching { EventLog(context).add("重启失败：请先授权 Shizuku（" + packageName + "）") }
         }
         return ok
     }

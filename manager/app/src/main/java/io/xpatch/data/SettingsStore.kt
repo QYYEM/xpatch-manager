@@ -84,6 +84,7 @@ data class ManagerSettings(
     val updateCheckCache: String = "",
     val updateGoodSource: String = "",
     val receiveBeta: Boolean = false,
+    val diagLogUnwritable: Boolean = false,
     val forceOverwrite: Boolean = false,
     val sigMode: String = SettingsStore.SIG_MODE_DEFAULT,
     val injectObfuscate: Boolean = false,
@@ -126,6 +127,7 @@ class SettingsStore(context: Context) {
         updateCheckCache = prefs.getString(KEY_UPDATE_CACHE, "").orEmpty(),
         updateGoodSource = prefs.getString(KEY_UPDATE_SOURCE, "").orEmpty(),
         receiveBeta = prefs.getBoolean(KEY_RECEIVE_BETA, false),
+        diagLogUnwritable = prefs.getBoolean(KEY_DIAG_LOG_UNWRITABLE, false),
         forceOverwrite = prefs.getBoolean(KEY_FORCE_OVERWRITE, false),
         sigMode = normalizedSigMode(prefs.getString(KEY_SIG_MODE, "").orEmpty()),
         injectObfuscate = prefs.getBoolean(KEY_INJECT_OBFUSCATE, false),
@@ -200,6 +202,9 @@ class SettingsStore(context: Context) {
 
     fun setReceiveBeta(enabled: Boolean) =
         prefs.edit().putBoolean(KEY_RECEIVE_BETA, enabled).apply()
+
+    fun setDiagLogUnwritable(unwritable: Boolean) =
+        prefs.edit().putBoolean(KEY_DIAG_LOG_UNWRITABLE, unwritable).apply()
 
     fun setForceOverwrite(enabled: Boolean) =
         prefs.edit().putBoolean(KEY_FORCE_OVERWRITE, enabled).apply()
@@ -284,6 +289,7 @@ class SettingsStore(context: Context) {
         private const val KEY_UPDATE_CACHE = "update_check_cache"
         private const val KEY_UPDATE_SOURCE = "update_good_source"
         private const val KEY_RECEIVE_BETA = "receive_beta"
+        private const val KEY_DIAG_LOG_UNWRITABLE = "diag_log_unwritable"
         private const val KEY_FORCE_OVERWRITE = "force_overwrite"
         private const val KEY_SIG_MODE = "sig_mode"
 

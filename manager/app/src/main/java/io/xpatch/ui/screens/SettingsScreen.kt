@@ -760,6 +760,7 @@ private fun openPermission(context: Context, item: PermissionCenter.Item) {
         else -> when (item.id) {
             PermissionCenter.Id.ALL_FILES -> PermissionCenter.openAllFiles(context)
             PermissionCenter.Id.INSTALL -> PermissionCenter.openInstall(context)
+            PermissionCenter.Id.USAGE_ACCESS -> PermissionCenter.openUsageAccess(context)
             else -> PermissionCenter.openAppDetails(context)
         }
     }

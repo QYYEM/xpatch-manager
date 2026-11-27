@@ -1,16 +1,16 @@
-# XPatch
+﻿# XPatch
 
 <h3 align="center">免 Root 的 Android 模組載入框架</h3>
 
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/Android-10%20~%2017-3DDC84?logo=android&logoColor=white">
-  <img alt="Kernel" src="https://img.shields.io/badge/Kernel-FPA-6C5CE7">
+  <img alt="Kernel" src="https://img.shields.io/badge/Kernel-XPatch-6C5CE7">
   <img alt="Language" src="https://img.shields.io/badge/Kotlin%20%7C%20Java-11-7F52FF?logo=kotlin&logoColor=white">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-2F81F7">
 </p>
 
 <p align="center">
-  <a href="../../README.md">简体中文</a> ·
+  <a href="../README.md">简体中文</a> ·
   <a href="README.en.md">English</a> ·
   <a href="README.zh-TW.md">繁體中文</a> ·
   <a href="README.ja.md">日本語</a>
@@ -29,9 +29,11 @@ Xposed 風格的模組：將模組入口注入目標應用，並在內核啟動�
 | | |
 |---|---|
 | **免 Root** | 注入發生於重打包後的應用內，不依賴任何提權元件；可選用 Shizuku 作為安裝通道 |
+| **自研內核** | 原生層以 C++ 與 Rust 撰寫，ART Hook 與內聯 Hook 分別採用開源的 LSPlant、Dobby |
 | **原位注入** | 只改寫受影響的 zip 條目，不重建整個 APK，產物大小與原包接近 |
 | **覆蓋安裝** | 自動辨識並剝離舊方案的注入層，重新簽名後直接覆蓋安裝 |
 | **完整模組能力** | Java / Native 方法 Hook、deopt、模組自帶原生庫與資源 |
+| **模組 API 分級** | 依模組的 API 形態自動切換 Legacy 與 libxposed 封裝層 |
 | **多程序安全** | 主程序與子程序並行初始化互不干擾 |
 | **可驗證** | 內建 ART 離線校驗探針，安裝前即可確認產物可被系統接受 |
 
@@ -62,21 +64,36 @@ Xposed 風格的模組：將模組入口注入目標應用，並在內核啟動�
 ## 建置
 
 ```powershell
-./runtime/build-java.ps1
+# 1. 建置管理器 APK：Gradle 從原始碼編譯兩個 ABI 的 hook_core.so，並產生 runtime.dex / file_provider.dex
+cd manager
+./gradlew.bat :app:assembleRelease
+cd ..
 
-python ./tools/repack.py app-base.apk build/classes.dex
-./tools/sign.ps1 -In build/app-repacked.apk -Out build/app-signed.apk `
-    -Keystore ./release.p12 -Alias release
+# 2. 注入並簽名（signApk 產出固定路徑 manager/build-app/outputs/apk/signed/app-signed.apk）
+python ./tools/repack.py app-base.apk manager/build-app/generated/xp-assets/xp/runtime.dex
+./manager/gradlew.bat -p manager :app:signApk `
+    -Pxp.sign.input=build/app-repacked.apk `
+    -Pxp.sign.output=build/app-signed.apk `
+    -Pxp.sign.keystore=./release.p12 -Pxp.sign.alias=release -Pxp.sign.storePass=<口令>
 ```
 
-需要 Android SDK、JDK 17+ 與 Gradle，詳見 [`build.md`](build.md)。
+需要 Android SDK、JDK 17+ 與倉庫內建的 Gradle wrapper（9.7.1），無需預先安裝 Gradle。
+詳見 [`build.md`](build.md)。
+
+## 參與貢獻
+
+歡迎提交 Issue 與 Pull Request。回報問題時請附上裝置型號、Android 版本、
+重現步驟與相關日誌；涉及內核或注入流程的變更，請先在 Issue 討論方案。
+分支與提交訊息規範見 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 ## 致謝
 
-本專案內核基於 **FPA**（`fun.fpa`）；同時受益於 LSPatch、NPatch、LSPosed、Dobby、
-LSPlant、XposedBridge、libxposed、AndroidLiquidGlass、Miuix、Shizuku 等開源專案。
+本專案原生內核與模組 API 封裝層基於 **FPA**（`fun.fpa`）的開源程式碼重構而來，
+並在其基礎上改造為本專案自身的實作；同時受益於 LSPatch、NPatch、LSPosed、LSPlant、
+Dobby、XposedBridge、libxposed、AndroidLiquidGlass、Miuix、Shizuku 等開源專案。
+更多說明見 [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md)。
 
-完整清單、授權與修改說明見 [`ACKNOWLEDGEMENTS.md`](../ACKNOWLEDGEMENTS.md)。
+完整清單、授權與修改說明見 [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md)。
 
 ## 授權
 

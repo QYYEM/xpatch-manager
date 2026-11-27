@@ -78,7 +78,7 @@ object EnvInfoCollector {
             appendLine()
         }
         appendLine("== 崩溃 ==")
-        val crash = CrashRecorder.lastCrashSummary(context)
+        val crash = CrashStore.lastCrashSummary(context)
         if (crash == null) {
             appendLine("无崩溃记录")
         } else {

@@ -8,7 +8,7 @@ import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
-import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -23,65 +23,50 @@ abstract class VerifyStubDexTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val sourceDir: DirectoryProperty
 
-    @get:Internal
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
     abstract val dexFile: RegularFileProperty
-
-    @get:Internal
-    abstract val checksumFile: RegularFileProperty
 
     @get:Input
     abstract val strict: Property<Boolean>
 
     @TaskAction
     fun verify() {
-        val dex = dexFile.orNull?.asFile
-        if (dex == null || !dex.isFile) {
-            logger.warn("verifyStubDex: 没找到 assets/xp/stub.dex，跳过校验")
+        val dex = dexFile.get().asFile
+        if (!dex.isFile) {
+            report(listOf("找不到生成的 stub.dex：${dex.absolutePath}"))
             return
+        }
+
+        val classes = XpNativeGate.readDexClassDescriptors(dex)
+        val methods = XpNativeGate.readDexMethodDescriptors(dex)
+        val problems = mutableListOf<String>()
+
+        val missingRequired = XpNativeGate.REQUIRED_STUB_DESCRIPTORS.filter { it !in classes }
+        if (missingRequired.isNotEmpty()) {
+            problems += "stub.dex 缺少引导桩类：${missingRequired.joinToString("、")}"
         }
 
         val sourcesRoot = sourceDir.orNull?.asFile
         if (sourcesRoot == null || !sourcesRoot.isDirectory) {
-            logger.warn("verifyStubDex: 没找到引导桩源码目录 manager/stub，跳过校验")
-            return
-        }
-
-        val baseline = checksumFile.orNull?.asFile
-        val recorded: Map<String, String> =
-            if (baseline != null && baseline.isFile) readBaseline(baseline) else emptyMap()
-        val expectedDex = recorded["dex"]
-        val expectedSources = recorded["sources"]
-        val actualDex = XpStubDex.sha256(dex)
-
-        val problems = mutableListOf<String>()
-        if (expectedDex != null && !expectedDex.equals(actualDex, ignoreCase = true)) {
-            problems += "stub.dex 的 sha256 与基线记录不一致（可能被手工替换）：" +
-                "当前 $actualDex，记录 $expectedDex"
-        }
-        if (expectedSources != null &&
-            !expectedSources.equals(XpStubDex.sourceDigest(sourcesRoot), ignoreCase = true)
-        ) {
-            problems += "stub 源码已变更，请重新生成 dex（在 manager/ 下跑 gradle :app:buildStubDex）"
-        }
-
-        if (expectedDex == null || expectedSources == null) {
-            val missing = XpStubDex.missingDescriptors(dex, sourcesRoot)
-            if (missing.isNotEmpty()) {
-                problems += "stub.dex 里缺少桩类 ${missing.joinToString("、")}：" +
-                    "注入后会 ClassNotFoundException，请重新生成 dex（在 manager/ 下跑 gradle :app:buildStubDex）"
-            } else {
-                logger.lifecycle(
-                    "verifyStubDex: 没有完整的 stub-dex.sha256 基线，已改按 dex 内容校验通过" +
-                        "（${XpStubDex.expectedDescriptors(sourcesRoot).size} 个桩类齐全）；" +
-                        "跑一次 :app:buildStubDex 可得到精确的哈希基线"
-                )
+            problems += "找不到引导桩源码目录 manager/stub"
+        } else {
+            val missingSources = XpStubDex.missingDescriptors(dex, sourcesRoot)
+            if (missingSources.isNotEmpty()) {
+                problems += "stub.dex 里缺少 manager/stub 源码类：${missingSources.joinToString("、")}"
             }
+        }
+
+        val missingMethods = XpNativeGate.EXPECTED_STUB_METHODS.filter { it !in methods }
+        if (missingMethods.isNotEmpty()) {
+            problems += "stub.dex 缺少桩类公开方法签名：${missingMethods.joinToString("、")}"
         }
 
         if (problems.isEmpty()) {
-            if (expectedDex != null && expectedSources != null) {
-                logger.lifecycle("verifyStubDex: stub.dex 与源码一致（sha256 $actualDex）")
-            }
+            logger.lifecycle(
+                "verifyStubDex: stub.dex 与源码一致（${classes.size} 个 class_defs，" +
+                    "sha256 ${XpStubDex.sha256(dex)}）"
+            )
             return
         }
         report(problems)
@@ -93,20 +78,5 @@ abstract class VerifyStubDexTask : DefaultTask() {
             throw GradleException("verifyStubDex 校验失败：\n$message")
         }
         logger.warn("verifyStubDex 校验失败（仅提示，不阻塞构建）：\n$message")
-    }
-
-    private fun readBaseline(file: File): Map<String, String> {
-        val result = mutableMapOf<String, String>()
-        file.readLines(Charsets.UTF_8).forEach { line ->
-            val trimmed = line.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
-            val separator = trimmed.indexOf('=')
-            if (separator > 0) {
-                result[trimmed.substring(0, separator).trim()] = trimmed.substring(separator + 1).trim()
-            } else if (trimmed.matches(Regex("""[0-9a-fA-F]{64}"""))) {
-                result["dex"] = trimmed
-            }
-        }
-        return result
     }
 }

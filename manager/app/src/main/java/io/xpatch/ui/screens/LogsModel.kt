@@ -13,6 +13,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import io.xpatch.data.CrashCatalog
+import io.xpatch.data.CrashReport
 import io.xpatch.data.RuntimeLogStore
 import io.xpatch.ui.theme.LocalMiuix
 import io.xpatch.ui.theme.LogAll
@@ -24,7 +26,7 @@ import java.util.Locale
 
 internal enum class LogsTab(val label: String) {
     Runtime("运行日志"),
-    Operations("操作日志"),
+    Crashes("崩溃"),
 }
 
 internal enum class LogLayer(val label: String) {
@@ -153,12 +155,13 @@ internal data class LogExportOption(
     val build: () -> String,
     val hasContent: Boolean,
     val stream: (suspend (write: (String) -> Unit) -> Unit)? = null,
+    val archive: (suspend () -> java.io.File)? = null,
 )
 
 internal class LogsState {
     var tab by mutableStateOf(LogsTab.Runtime)
     var query by mutableStateOf("")
-    var opQuery by mutableStateOf("")
+    var crashQuery by mutableStateOf("")
     var layer by mutableStateOf(LogLayer.All)
     var apps by mutableStateOf<Set<String>>(emptySet())
     var view by mutableStateOf(LogViewMode.Module)
@@ -167,7 +170,7 @@ internal class LogsState {
     var seenNewest by mutableStateOf<String?>(null)
     var hasNew by mutableStateOf(false)
     val runtimeList = LazyListState()
-    val operationsList = LazyListState()
+    val crashesList = LazyListState()
 
     var cachedBase by mutableStateOf<LogsBase?>(null)
 
@@ -463,8 +466,24 @@ internal fun highlightMatches(
     }
 }
 
-internal fun operationMatches(line: String, needle: String): Boolean =
-    needle.isEmpty() || line.contains(needle, true)
+internal fun crashMatches(report: CrashReport, needle: String): Boolean {
+    if (needle.isEmpty()) return true
+    if (report.path.contains(needle, true)) return true
+    CrashCatalog.hostPackageOf(report.path)?.let { if (it.contains(needle, true)) return true }
+    return when (report) {
+        is CrashReport.Parsed -> {
+            val header = report.header
+            header.process.contains(needle, true) ||
+                header.threadName.contains(needle, true) ||
+                CrashCatalog.signalName(header.signal).contains(needle, true) ||
+                report.modules.any { it.packageName.contains(needle, true) } ||
+                report.resolvedFrames.any { it.packageName.contains(needle, true) }
+        }
+
+        is CrashReport.Unreadable -> report.reason.contains(needle, true)
+        is CrashReport.OwnText -> report.text.contains(needle, true)
+    }
+}
 
 internal fun filterGroupEntries(
     entries: List<RuntimeLogStore.Entry>,
