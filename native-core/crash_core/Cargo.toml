@@ -1,0 +1,21 @@
+[package]
+name = "crash_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+libc = { version = "0.2", default-features = false }
+zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
+crc32fast = { version = "1", default-features = false }
+framehop = { version = "0.16.0", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"
+strip = "symbols"

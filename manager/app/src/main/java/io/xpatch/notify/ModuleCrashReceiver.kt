@@ -8,7 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.util.Log
-import io.xpatch.data.EventLog
+import io.xpatch.data.CrashStore
 import io.xpatch.data.ModuleGuardStore
 import io.xpatch.data.ScopeFileWriter
 import io.xpatch.data.ScopeStore
@@ -24,6 +24,7 @@ class ModuleCrashReceiver : BroadcastReceiver() {
 
         val module = intent.getStringExtra(EXTRA_MODULE)?.trim().orEmpty()
         val appPackage = intent.getStringExtra(EXTRA_APP)?.trim().orEmpty()
+        val record = intent.getStringExtra(EXTRA_RECORD)?.trim().orEmpty().substringAfterLast('/')
         if (module.isEmpty() || appPackage.isEmpty()) return
         if (!senderTrusted(appContext, intent)) {
             Log.w(TAG, "丢弃不可信的模块崩溃广播：$module -> $appPackage")
@@ -58,6 +59,9 @@ class ModuleCrashReceiver : BroadcastReceiver() {
         )
         val removed = runCatching { ScopeStore(appContext).setInScope(module, appPackage, false) }
             .isSuccess
+        if (record.endsWith(XPCR_SUFFIX) && CrashStore.markAutoRemoved(appContext, record)) {
+            Log.w(TAG, "崩溃记录 $record 已标记为自动移出作用域")
+        }
 
         val pending = goAsync()
         thread(name = "xp-module-guard") {
@@ -67,7 +71,6 @@ class ModuleCrashReceiver : BroadcastReceiver() {
                 if (!written) {
                     ModuleGuardStore.markSyncFailed(appContext, appPackage, module)
                     val reason = result?.failureText ?: "作用域文件同步超时（超过 ${SYNC_BUDGET_MS / 1000} s）"
-                    runCatching { EventLog(appContext).add("模块保护：$reason") }
                     Log.w(TAG, "作用域同步未完成：$reason")
                 }
                 AppNotifications.post(
@@ -125,6 +128,9 @@ class ModuleCrashReceiver : BroadcastReceiver() {
         const val ACTION = "io.xpatch.action.MODULE_CRASH"
         const val EXTRA_MODULE = "module"
         const val EXTRA_APP = "app"
+        const val EXTRA_RECORD = "record"
+
+        private const val XPCR_SUFFIX = ".xpcr"
 
         private const val TAG = "XPatch-Crash"
 
