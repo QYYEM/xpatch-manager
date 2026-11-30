@@ -33,6 +33,7 @@ object UpdateChecker {
         val htmlUrl: String,
         val prerelease: Boolean = false,
         val publishedAt: String = "",
+        val versionCode: Long = 0L,
     )
 
     sealed interface CheckResult {
@@ -56,6 +57,7 @@ object UpdateChecker {
     private const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
     private const val HISTORY_CACHE_MS = 5 * 60 * 1000L
     private const val USER_AGENT = "XPatch/" + BuildConfig.VERSION_NAME
+    private val VERSION_CODE_PATTERN = Regex("<!--\\s*xp-version-code:\\s*(\\d+)\\s*-->")
 
     @Volatile
     private var historyCache: List<ReleaseInfo> = emptyList()
@@ -96,7 +98,7 @@ object UpdateChecker {
         val body = fetchBody(store, GITHUB_API_LIST) { parseReleaseList(it).isNotEmpty() }
             ?: throw IllegalStateException("网络不可用，或所有源均失败，请稍后重试")
         val releases = parseReleaseList(body)
-            .sortedWith { a, b -> compareVersion(b.version, a.version) }
+            .sortedWith { a, b -> compareRelease(b, a) }
         historyCache = releases
         historyCachedAt = now
         releases
@@ -207,12 +209,14 @@ object UpdateChecker {
         else -> 2
     }
 
-    private fun judge(release: ReleaseInfo): CheckResult =
-        if (compareVersion(release.version, BuildConfig.VERSION_NAME) > 0) {
-            CheckResult.Available(release)
+    private fun judge(release: ReleaseInfo): CheckResult {
+        val newer = if (release.versionCode > 0L) {
+            release.versionCode > BuildConfig.VERSION_CODE
         } else {
-            CheckResult.UpToDate
+            compareVersion(release.version, BuildConfig.VERSION_NAME) > 0
         }
+        return if (newer) CheckResult.Available(release) else CheckResult.UpToDate
+    }
 
     private suspend fun fetchLatest(store: SettingsStore, beta: Boolean): String? {
         val api = if (beta) GITHUB_API_LIST else GITHUB_API
@@ -280,7 +284,16 @@ object UpdateChecker {
             }
         }.getOrNull() ?: return null
         val usable = list.filter { beta || !it.prerelease }
-        return usable.maxWithOrNull { a, b -> compareVersion(a.version, b.version) }
+        return usable.maxWithOrNull { a, b -> compareRelease(a, b) }
+    }
+
+    private fun compareRelease(a: ReleaseInfo, b: ReleaseInfo): Int {
+        if (a.versionCode > 0L && b.versionCode > 0L && a.versionCode != b.versionCode) {
+            return if (a.versionCode > b.versionCode) 1 else -1
+        }
+        if (a.versionCode > 0L && b.versionCode == 0L) return 1
+        if (a.versionCode == 0L && b.versionCode > 0L) return -1
+        return compareVersion(a.version, b.version)
     }
 
     private fun parseReleaseList(body: String): List<ReleaseInfo> {
@@ -293,6 +306,9 @@ object UpdateChecker {
         if (!list.isNullOrEmpty()) return list
         return listOfNotNull(parseReleaseObject(body))
     }
+
+    private fun parseVersionCode(body: String): Long =
+        VERSION_CODE_PATTERN.find(body)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
 
     private fun parseRelease(body: String): ReleaseInfo? = parseReleaseObject(body)
 
@@ -317,16 +333,18 @@ object UpdateChecker {
         }
         if (apkUrl.isEmpty()) return@runCatching null
         val tag = root.optString("tag_name")
+        val body = root.optString("body")
         ReleaseInfo(
             tagName = tag,
             version = tag.removePrefix("v").removePrefix("V"),
-            notes = root.optString("body"),
+            notes = body,
             apkName = apkName,
             apkUrl = apkUrl,
             apkSize = apkSize,
             htmlUrl = root.optString("html_url"),
             prerelease = root.optBoolean("prerelease", false),
             publishedAt = root.optString("published_at"),
+            versionCode = parseVersionCode(body),
         )
     }.getOrNull()
 
