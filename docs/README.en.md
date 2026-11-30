@@ -4,7 +4,7 @@
 
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/Android-10%20~%2017-3DDC84?logo=android&logoColor=white">
-  <img alt="Kernel" src="https://img.shields.io/badge/Kernel-XPatch-6C5CE7">
+  <img alt="Hook" src="https://img.shields.io/badge/Hook-LSPlant%20%2B%20Dobby-6C5CE7">
   <img alt="Language" src="https://img.shields.io/badge/Kotlin%20%7C%20Java-11-7F52FF?logo=kotlin&logoColor=white">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-2F81F7">
 </p>
@@ -90,8 +90,9 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) for branch and commit conventions.
 
 ## Acknowledgements
 
-XPatch's native kernel and module-API wrapper layers are based on the open-source **FPA**
-(`fun.fpa`) code, reworked into this project's own implementation. XPatch also benefits from
+XPatch's ART hooking is provided by **LSPlant** and inline hooking by **Dobby**. The injection
+flow, signature bypass and module loading follow designs learned from **FPA** (`fun.fpa`) and other
+projects; XPatch also benefits from
 LSPatch, NPatch, LSPosed, LSPlant, Dobby, XposedBridge, libxposed, AndroidLiquidGlass,
 Miuix and Shizuku. See [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md) for details.
 

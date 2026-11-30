@@ -79,8 +79,11 @@ arm64 与 x86_64 都显式按 `ANDROID_PLATFORM=android-29` 构建（Gradle 任�
 
 | ABI | 构建目录 | 体积 | SHA256 |
 | --- | --- | --- | --- |
-| arm64-v8a | `build-app/native/arm64-v8a/` | 447,992 B | `0C28ADE656A06EAB804A2710353422B5484B3321A4EBEC9317673A7849A9B564` |
-| x86_64 | `build-app/native/x86_64/` | 483,832 B | `A68AECF9196946D18C74AB8798F191AF58F1EE9CC59AAF61489CA97102101741` |
+| arm64-v8a | `build-app/native/arm64-v8a/` | 452,176 B | `AA07E2BC76EACD43F8DF7DA253E1663422E361F23206001174E887AA62A956A4` |
+| x86_64 | `build-app/native/x86_64/` | 487,368 B | `B744A36993373D6B5E60A0C735D2ACD87E86BC33FFFADC5F895D9FC755828B4A` |
+
+上表为 LSPlant 升级至上游 HEAD（`43fbc87`，去掉标准库模块转换）并保留自有 A17 补丁、
+Dobby 同步上游 `c1da031` 日志头修复后的基线。
 
 两个 ABI 都连续两次清空 `crash_core/target` 与构建目录后重建，两次产物字节一致，因此现表是可跨机器
 复现的基线。做法是编译期路径重映射：C/C++ 侧由 `CMakeLists.txt` 的目录级 `add_compile_options` 把
@@ -90,7 +93,9 @@ arm64 与 x86_64 都显式按 `ANDROID_PLATFORM=android-29` 构建（Gradle 任�
 `/xp-native/cargo-registry`。字符串扫描确认两个 `.so` 与 `libcrash_core.a` 内只剩 `/xp-native/...`，
 不再出现 `D:/ovo/wrok`、`D:\ovo\wrok`、`xpatch-work` 等机器路径。
 
-旧的 arm64 `447,992 B` / `5F192693…`、x86_64 `483,848 B` / `7C9D39B9…` **已废弃**：它们把
+LSPlant 升级前的 arm64 `447,992 B` / `0C28ADE6…`、x86_64 `483,832 B` / `A68AECF9…` 以及更早的
+arm64 `447,992 B` / `5F192693…`、x86_64 `483,848 B` / `7C9D39B9…` **均已废弃**。其中
+`5F192693…` / `7C9D39B9…` 把
 `third_party/dobby` 的 `__FILE__` 硬编码映射到另一台机器的 `D:/ovo/wrok/fpa/dobby-lsposed`，
 其余 target 与 Rust 侧仍带本机绝对路径，换机器哈希必变。更早的 arm64 基线 `448,152 B` /
 `B0F14E76…` 也已失效：它链接的第三方静态库按 `android-28` 编译，与顶层的 `android-29` 混用；

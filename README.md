@@ -1,13 +1,13 @@
 # XPatch
 
 <p align="center">
-  <b>免 Root 的 Android 模块加载框架</b><br/>
-  <i>Rootless module loading framework for Android</i>
+  <b>免 Root 的 Xposed 框架</b><br/>
+  <i>Rootless Xposed framework for Android</i>
 </p>
 
 <p align="center">
   <a href="#-兼容性"><img alt="Platform" src="https://img.shields.io/badge/Android-10%20~%2017-3DDC84?logo=android&logoColor=white"></a>
-  <a href="#-致谢"><img alt="Kernel" src="https://img.shields.io/badge/Kernel-XPatch-6C5CE7"></a>
+  <a href="#-致谢"><img alt="Hook" src="https://img.shields.io/badge/Hook-LSPlant%20%2B%20Dobby-6C5CE7"></a>
   <a href="#-构建"><img alt="Language" src="https://img.shields.io/badge/Kotlin%20%7C%20Java-11-7F52FF?logo=kotlin&logoColor=white"></a>
   <a href="#-构建"><img alt="Build" src="https://img.shields.io/badge/Build-Gradle-02303A?logo=gradle&logoColor=white"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-MIT-2F81F7"></a>
@@ -24,7 +24,7 @@
 
 ---
 
-XPatch 让应用在不 Root、不刷机、不安装 Magisk / LSPosed 的前提下加载 Xposed 风格模块：
+XPatch 让应用在不 Root、不刷机、不安装 Magisk / LSPosed 的前提下运行 Xposed 模块：
 把模块入口注入目标应用，在内核启动的最早时机接管类加载与方法调用。
 
 兼容 **Android 10 ~ 17**。
@@ -34,7 +34,7 @@ XPatch 让应用在不 Root、不刷机、不安装 Magisk / LSPosed 的前提�
 | | |
 |---|---|
 | **免 Root** | 注入发生在重打包后的应用内，不依赖任何提权组件；可选接入 Shizuku 作为安装通道 |
-| **自研内核** | 原生层以 C++ 与 Rust 编写，ART Hook 与内联 Hook 分别依托 LSPlant、Dobby 两个开源后端 |
+| **基于 LSPlant** | ART Hook 由 LSPlant 提供，内联 Hook 由 Dobby 提供；原生层以 C++ 编写，在两者之上实现注入、过签与模块加载 |
 | **原位注入** | 采用 zip 原位替换（In-place patching），只改写受影响条目，不重建整个 APK；产物体积与原包基本一致 |
 | **覆盖安装** | 支持与其它补丁方案共存迁移，剥离旧注入层后按同一签名重签，安装即覆盖，本地数据保留 |
 | **完整模块能力** | Java / Native 方法 Hook、deopt、模块自带原生库与资源 |
@@ -123,9 +123,10 @@ Android 版本、复现步骤与相关日志，这样能大幅加快定位。
 
 ## 🙏 致谢
 
-XPatch 的原生内核与模块 API 封装层基于 **FPA**（`fun.fpa`）的开源代码重构而来，
-并在其基础上改造为本项目自己的实现；同时受益于 LSPatch、NPatch、LSPosed、LSPlant、
-Dobby、XposedBridge、libxposed、AndroidLiquidGlass、Miuix、Shizuku 等开源项目。
+XPatch 的 ART Hook 能力由 **LSPlant** 提供，内联 Hook 由 **Dobby** 提供。
+注入流程、过签方案、模块加载与 API 封装层在实现过程中参考了 **FPA**（`fun.fpa`）等
+优秀项目的设计；同时受益于 LSPatch、NPatch、LSPosed、XposedBridge、libxposed、
+AndroidLiquidGlass、Miuix、Shizuku 等开源项目。
 更多说明见 [`docs/ACKNOWLEDGEMENTS.md`](docs/ACKNOWLEDGEMENTS.md)。
 
 ## ⚖️ 许可与声明

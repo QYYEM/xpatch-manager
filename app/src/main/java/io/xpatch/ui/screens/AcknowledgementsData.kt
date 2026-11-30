@@ -22,8 +22,18 @@ internal object AcknowledgementsData {
 
     val entries: List<AcknowledgementEntry> = listOf(
         AcknowledgementEntry(
+            "LSPlant",
+            "Apache-2.0 · ART Hook 后端",
+            "https://github.com/LSPosed/LSPlant",
+        ),
+        AcknowledgementEntry(
+            "Dobby",
+            "Apache-2.0 · 内联 Hook 后端",
+            "https://github.com/jmpews/Dobby",
+        ),
+        AcknowledgementEntry(
             "FPA（fun.fpa）",
-            "GPL-3.0 · 本项目原生内核与模块 API 封装层的基础",
+            "GPL-3.0 · 注入流程与模块加载的方案参考",
         ),
         AcknowledgementEntry(
             "LSPatch",
@@ -49,16 +59,6 @@ internal object AcknowledgementsData {
             "libxposed / api",
             "Apache-2.0 · Modern API（xp100~xp102 封装）",
             "https://github.com/LibXposed/api",
-        ),
-        AcknowledgementEntry(
-            "Dobby（jmpews）",
-            "Apache-2.0 · 内联 Hook 后端（静态链接进 hook_core.so）",
-            "https://github.com/jmpews/Dobby",
-        ),
-        AcknowledgementEntry(
-            "LSPlant（LSPosed）",
-            "Apache-2.0 · ART Hook 后端（静态链接进 hook_core.so）",
-            "https://github.com/LSPosed/LSPlant",
         ),
         AcknowledgementEntry(
             "Android Open Source Project",

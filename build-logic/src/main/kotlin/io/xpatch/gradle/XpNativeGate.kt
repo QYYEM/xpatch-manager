@@ -58,10 +58,10 @@ object XpNativeGate {
         "Lio/xpatch/stub/XpProvider;->update(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",
     )
 
-    val NATIVE_BASELINE_ARM64_SIZE: Long = 449344L
-    val NATIVE_BASELINE_ARM64_SHA256: String = "4ad69e39c331736b6b0ec67ab080aec94a18519df3d56fcae089c3ccde2c2b10"
-    val NATIVE_BASELINE_X86_SIZE: Long = 485112L
-    val NATIVE_BASELINE_X86_SHA256: String = "fe11f12d2a141b257cddc55623cdfc4a1d363173c64d96e6f8f8841ac1e079b0"
+    val NATIVE_BASELINE_ARM64_SIZE: Long = 452176L
+    val NATIVE_BASELINE_ARM64_SHA256: String = "aa07e2bc76eacd43f8df7da253e1663422e361f23206001174e887aa62a956a4"
+    val NATIVE_BASELINE_X86_SIZE: Long = 487368L
+    val NATIVE_BASELINE_X86_SHA256: String = "b744a36993373d6b5e60a0c735d2acd87e86bc33fffadc5f895d9fc755828b4a"
 
     fun isWindows(): Boolean =
         System.getProperty("os.name").orEmpty().lowercase().contains("windows")

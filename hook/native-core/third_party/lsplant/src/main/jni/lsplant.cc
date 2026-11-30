@@ -5,6 +5,8 @@ module;
 #include <fcntl.h>
 #include <jni.h>
 #include <linux/ashmem.h>
+#include <limits.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/system_properties.h>
 #include <sys/utsname.h>
@@ -283,6 +285,7 @@ inline void UpdateTrampoline(uint8_t offset) {
 }
 
 bool InitNative(JNIEnv *env, const HookHandler &handler) {
+    // Complete JNI work, including local-reference cleanup, before installing any hooks.
     if (!ArtMethod::Init(env, handler)) {
         LOGE("Failed to init art method");
         return false;
@@ -292,20 +295,8 @@ bool InitNative(JNIEnv *env, const HookHandler &handler) {
         LOGE("Failed to init thread");
         return false;
     }
-    // A17：以下四组内部 hook 会改到 ART 的类状态机、JIT 代码缓存与解释器入口。
-    // 它们的符号在 A17 仍可解析，但实现已变，挂钩后在 GC / 类链接阶段会直接踩坏
-    // ART 状态（表现为进程 SIGSEGV）。方法 hook 不依赖它们，故整体跳过。
     const bool a17 = GetAndroidApiLevel() >= kSdkCinnamonBun;
     const bool hook_art_internal = !a17;
-    // Class::Init 只解析 GetClassDef 等只读访问器，不安装任何 hook；A17 上记录 hook
-    // 状态必须用到它，因此保持启用。会被 A17 破坏的是 JIT / Instrumentation 侧。
-    const bool hook_class = true;
-    const bool hook_jit = hook_art_internal;
-    const bool hook_instr = hook_art_internal;
-    if (hook_class && !Class::Init(handler)) {
-        LOGE("Failed to init mirror class");
-        return false;
-    }
     if (!Runtime::Init(handler)) {
         LOGE("Failed to init runtime");
         return false;
@@ -322,29 +313,48 @@ bool InitNative(JNIEnv *env, const HookHandler &handler) {
         LOGE("Failed to init scoped gc critical section");
         return false;
     }
-    if (hook_jit && !JitCodeCache::Init(handler)) {
-        LOGE("Failed to init jit code cache");
-        return false;
-    }
-    if (hook_jit && !Jit::Init(handler)) {
-        LOGE("Failed to init jit");
-        return false;
-    }
     if (!DexFile::Init(env, handler)) {
         LOGE("Failed to init dex file");
         return false;
     }
-    if (hook_instr && !Instrumentation::Init(env, handler)) {
+    const bool java_debuggable = IsJavaDebuggable(env);
+
+    // Acquire ART's GC/suspension guards before a hook can block a runnable thread.
+    // No JNI calls are allowed while these guards are held.
+    ScopedGCCriticalSection section(Thread::Current(), art::gc::kGcCauseDebugger,
+                                    art::gc::kCollectorTypeDebugger);
+    ScopedSuspendAll suspend("LSPlant Init", false);
+    // Release waiting callbacks before resuming threads or allowing GC, on every exit path.
+    HookHandler::InitScope scope;
+
+    ArtMethod::InitHooks(handler);
+    if (!Class::Init(handler)) {
+        LOGE("Failed to init mirror class");
+        return false;
+    }
+    if (!ClassLinker::InitHooks(handler)) {
+        LOGE("Failed to hook class linker");
+        return false;
+    }
+    if (hook_art_internal && !JitCodeCache::Init(handler)) {
+        LOGE("Failed to init jit code cache");
+        return false;
+    }
+    if (hook_art_internal && !Jit::Init(handler)) {
+        LOGE("Failed to init jit");
+        return false;
+    }
+    if (hook_art_internal && !Instrumentation::Init(java_debuggable, handler)) {
         LOGE("Failed to init instrumentation");
         return false;
     }
-    if (!JniIdManager::Init(env, handler)) {
+    if (!JniIdManager::Init(java_debuggable, handler)) {
         LOGE("Failed to init jni id manager");
         return false;
     }
 
     // This should always be the last one
-    if (IsJavaDebuggable(env)) {
+    if (java_debuggable) {
         // Make the runtime non-debuggable as a workaround
         // when ShouldUseInterpreterEntrypoint inlined
         Runtime::Current()->SetJavaDebuggable(Runtime::RuntimeDebugState::kNonJavaDebuggable);
@@ -460,7 +470,7 @@ std::tuple<jclass, jfieldID, jmethodID, jmethodID> BuildDex(JNIEnv *env, jobject
     } else {
         void *target =
             mmap(nullptr, image.size(), PROT_WRITE | PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-        memcpy(target, image.ptr(), image.size());
+        ::memcpy(target, image.ptr(), image.size());
         mprotect(target, image.size(), PROT_READ);
         std::string err_msg;
         const auto *dex = DexFile::OpenMemory(
@@ -537,8 +547,8 @@ auto [ashmem_device_path, use_memfd] = [] -> std::pair<std::string, bool> {
         static constexpr uintptr_t kRequiredMinor = 17;
 
         char *minor_str = nullptr;
-        auto major = strtoul(un.release, &minor_str, 10);
-        auto minor = minor_str ? strtoul(minor_str + 1, nullptr, 10) : 0UL;
+        auto major = std::strtoul(un.release, &minor_str, 10);
+        auto minor = minor_str ? std::strtoul(minor_str + 1, nullptr, 10) : 0UL;
 
         if (major > kRequiredMajor || (major == kRequiredMajor && minor > kRequiredMinor))
             [[likely]] {
@@ -700,9 +710,9 @@ void *GenerateTrampolineFor(art::ArtMethod *hook) {
     }
     auto *address_ptr = reinterpret_cast<char *>(address);
     if (dual_regions.contains(__builtin_align_down(address_ptr, kPageSize))) [[likely]] {
-        std::memcpy(address_ptr + kPageSize, data.data(), data.size());
+        ::memcpy(address_ptr + kPageSize, data.data(), data.size());
     } else {
-        std::memcpy(address_ptr, data.data(), data.size());
+        ::memcpy(address_ptr, data.data(), data.size());
     }
 
     __builtin___clear_cache(address_ptr, reinterpret_cast<char *>(address + data.size()));
@@ -965,14 +975,16 @@ using ::lsplant::IsHooked;
         LOGE("Unable to unhook a method that is not hooked");
         return false;
     }
-    // FIXME: not atomic, but should be fine
-    hooked_methods_.erase(backup);
-    proxied_backup_methods_.erase(backup);
     hooked_classes_.erase_if(target->GetDeclaringClass()->GetClassDef(), [&target](auto &it) {
         it.second.erase(target);
         return it.second.empty();
     });
+    // Encode before the backup is unregistered: with opaque JNI ids (java-debuggable runtime)
+    // this call goes through JniIdManager::EncodeGenericId, which relies on IsBackup().
     auto *backup_method = env->FromReflectedMethod(reflected_backup);
+    // FIXME: not atomic, but should be fine
+    hooked_methods_.erase(backup);
+    proxied_backup_methods_.erase(backup);
     env->DeleteGlobalRef(reflected_backup);
     if (DoUnHook(target, backup)) {
         std::apply(

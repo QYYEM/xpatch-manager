@@ -4,7 +4,7 @@
 
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/Android-10%20~%2017-3DDC84?logo=android&logoColor=white">
-  <img alt="Kernel" src="https://img.shields.io/badge/Kernel-XPatch-6C5CE7">
+  <img alt="Hook" src="https://img.shields.io/badge/Hook-LSPlant%20%2B%20Dobby-6C5CE7">
   <img alt="Language" src="https://img.shields.io/badge/Kotlin%20%7C%20Java-11-7F52FF?logo=kotlin&logoColor=white">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-2F81F7">
 </p>
@@ -30,7 +30,7 @@ Xposed 形式のモジュールをアプリに読み込ませるフレームワ�
 | | |
 |---|---|
 | **Root 不要** | 注入は再パッケージ後のアプリ内で完結。インストール経路として Shizuku を任意で利用可能 |
-| **独自カーネル** | ネイティブ層は C++ と Rust で実装。ART フックとインラインフックはオープンソースの LSPlant と Dobby を利用 |
+| **LSPlant ベース** | ART フックは LSPlant、インラインフックは Dobby が提供。ネイティブ層は C++ で実装し、その上に注入・署名回避・モジュール読み込みを構築 |
 | **インプレース注入** | 影響する zip エントリのみを書き換え、APK 全体を再構築しない |
 | **上書きインストール** | 旧フレームワークの注入層を検出・除去し、再署名して上書きインストール |
 | **完全なモジュール機能** | Java / Native メソッドフック、deopt、モジュール同梱のネイティブライブラリとリソース |

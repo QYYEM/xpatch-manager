@@ -4,7 +4,7 @@
 
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/Android-10%20~%2017-3DDC84?logo=android&logoColor=white">
-  <img alt="Kernel" src="https://img.shields.io/badge/Kernel-XPatch-6C5CE7">
+  <img alt="Hook" src="https://img.shields.io/badge/Hook-LSPlant%20%2B%20Dobby-6C5CE7">
   <img alt="Language" src="https://img.shields.io/badge/Kotlin%20%7C%20Java-11-7F52FF?logo=kotlin&logoColor=white">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-2F81F7">
 </p>
@@ -29,7 +29,7 @@ Xposed 風格的模組：將模組入口注入目標應用，並在內核啟動�
 | | |
 |---|---|
 | **免 Root** | 注入發生於重打包後的應用內，不依賴任何提權元件；可選用 Shizuku 作為安裝通道 |
-| **自研內核** | 原生層以 C++ 與 Rust 撰寫，ART Hook 與內聯 Hook 分別採用開源的 LSPlant、Dobby |
+| **基於 LSPlant** | ART Hook 由 LSPlant 提供，內聯 Hook 由 Dobby 提供；原生層以 C++ 撰寫，於兩者之上實作注入、過簽與模組載入 |
 | **原位注入** | 只改寫受影響的 zip 條目，不重建整個 APK，產物大小與原包接近 |
 | **覆蓋安裝** | 自動辨識並剝離舊方案的注入層，重新簽名後直接覆蓋安裝 |
 | **完整模組能力** | Java / Native 方法 Hook、deopt、模組自帶原生庫與資源 |

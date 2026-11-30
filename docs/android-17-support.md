@@ -437,11 +437,12 @@ Android 17 相关的适配工作体现在运行时对平台行为的规避上（
    `native-core/CMakeLists.txt` 用 `add_subdirectory` 从源码构建，不再依赖仓库外的
    `lsplant-build*` / `dobby-lsp-build*` 预编译静态库。实测两个 ABI 均已能从 vendored 源码
    完整重建，且连续构建两次产物哈希一致（可复现）：
-   arm64 `447,992 B` / `0C28ADE6…`、x86_64 `483,832 B` / `A68AECF9…`（均 `ANDROID_PLATFORM=android-29`）。
+   arm64 `452,176 B` / `AA07E2BC…`、x86_64 `487,368 B` / `B744A369…`（均 `ANDROID_PLATFORM=android-29`）。
    构建已通过 `-ffile-prefix-map` / `--remap-path-prefix` 把本机路径改写为虚拟根 `/xp-native`，
-   产物内不再含机器相关路径。更早的 arm64 `448,152 B` / `B0F14E76…` 与
-   `447,992 B` / `5F192693…`、x86_64 `483,848 B` / `7C9D39B9…` 三组基线均已废弃
-   （分别源于按 `android-28` 编译的第三方库、以及后续的路径重映射改动）。
+   产物内不再含机器相关路径。LSPlant 升级前的 arm64 `447,992 B` / `0C28ADE6…`、
+   x86_64 `483,832 B` / `A68AECF9…`，以及更早的 arm64 `448,152 B` / `B0F14E76…` 与
+   `447,992 B` / `5F192693…`、x86_64 `483,848 B` / `7C9D39B9…` 基线均已废弃
+   （分别源于 LSPlant 升级、按 `android-28` 编译的第三方库、以及后续的路径重映射改动）。
 2. **wrapper dex 与 `hook_core.dex` 已改为源码构建。** 二者原先以预编译二进制存在于
    `app/src/main/assets/xp/`，现由 `wrapper/{hook-core,xp89,xp100,xp101,xp102}`
    下的 Java 源码经 `BuildHookCoreDexTask` / `BuildWrapperDexTask` 生成到
