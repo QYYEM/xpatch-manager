@@ -31,8 +31,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.xpatch.data.SettingsStore
 import io.xpatch.model.AppInfo
 import io.xpatch.ui.components.EmptyState
 import io.xpatch.ui.components.EntryRow
@@ -64,12 +66,23 @@ internal fun PickerScreen(
 ) {
     val miuix = LocalMiuix.current
     val background = if (miuix) MiuixTheme.colorScheme.background else MaterialTheme.colorScheme.background
-    var sortId by remember { mutableStateOf("default") }
-    var reversed by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val settingsStore = remember(context) { SettingsStore(context) }
+    var sortId by remember { mutableStateOf(settingsStore.pickerSort()) }
+    var reversed by remember { mutableStateOf(settingsStore.pickerSortReversed()) }
+    val selectSort: (String) -> Unit = { id ->
+        sortId = id
+        settingsStore.setPickerSort(id)
+    }
+    val toggleReversed: () -> Unit = {
+        val next = !reversed
+        reversed = next
+        settingsStore.setPickerSortReversed(next)
+    }
     val options = remember {
         listOf(
+            SortOption("recent", "最近安装"),
             SortOption("letter", "首字母"),
-            SortOption("default", "默认"),
             SortOption("size", "大小"),
         )
     }
@@ -84,6 +97,7 @@ internal fun PickerScreen(
             }
             .let { filtered ->
                 when (sortId) {
+                    "recent" -> filtered.sortedByDescending { it.installTime }
                     "letter" -> filtered.sortedBy { io.xpatch.ui.util.PinyinIndex.sortKey(it.label) }
                     "size" -> filtered.sortedBy { it.size }
                     else -> filtered
@@ -114,7 +128,6 @@ internal fun PickerScreen(
 
     val sortLabel = remember(sortId, reversed, options) {
         when {
-            sortId == "default" && !reversed -> "排序"
             reversed -> (options.firstOrNull { it.id == sortId }?.label ?: "排序") + " ↓"
             else -> (options.firstOrNull { it.id == sortId }?.label ?: "排序") + " ↑"
         }
@@ -151,8 +164,8 @@ internal fun PickerScreen(
                 options = options,
                 selectedId = sortId,
                 reversed = reversed,
-                onSelect = { sortId = it },
-                onReverse = { reversed = !reversed },
+                onSelect = { selectSort(it) },
+                onReverse = { toggleReversed() },
                 extra = {
                     Row(
                         Modifier
@@ -304,7 +317,12 @@ private fun PickerRow(app: AppInfo, sortId: String, onPick: () -> Unit) {
         icon = app.icon,
         title = app.label,
         subtitle = app.packageName,
-        caption = if (patched) "已打包" else null,
+        caption = buildList {
+            if (patched) add("已打包")
+            if (sortId == "recent" && app.installTime > 0L) {
+                add("安装于 " + io.xpatch.ui.format.formatTime(app.installTime))
+            }
+        }.joinToString(" · ").takeIf { it.isNotEmpty() },
         onClick = onPick,
         trailing = if (sortId == "size") {
             { TrailingText(readableSize(app.size)) }

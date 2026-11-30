@@ -522,6 +522,7 @@ class ManagerRepository(private val context: Context) {
             hookCore = patch?.hookCore,
             runtimeVersion = patch?.runtimeVersion ?: 0,
             size = runCatching { File(applicationInfo.sourceDir).length() }.getOrDefault(0L),
+            installTime = info.firstInstallTime,
         )
     }
 

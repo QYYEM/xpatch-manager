@@ -109,6 +109,7 @@ internal fun SettingsScreen(
     onHistoryLimitChange: (Int) -> Unit,
     onDeleteArtifactChange: (Boolean) -> Unit,
     onSkipDeletePromptChange: (Boolean) -> Unit,
+    onFilePickerModeChange: (String) -> Unit,
     onOpenDisclaimer: () -> Unit,
     onOpenAbout: () -> Unit,
     appearancePage: Boolean = false,
@@ -357,6 +358,24 @@ internal fun SettingsScreen(
                         title = "删除时不再询问",
                         checked = settings.skipArtifactDeletePrompt,
                         onCheckedChange = onSkipDeletePromptChange,
+                    )
+                }
+            }
+            item {
+                SettingGroup("文件选择") {
+                    SettingSelectRow(
+                        title = "文件选择器",
+                        subtitle = "内置文件管理器支持目录书签",
+                        options = listOf("系统文件管理器", "内置文件管理器"),
+                        selectedIndex = if (settings.filePickerMode ==
+                            io.xpatch.data.SettingsStore.PICKER_MODE_BUILTIN
+                        ) 1 else 0,
+                        onSelect = { index ->
+                            onFilePickerModeChange(
+                                if (index == 1) io.xpatch.data.SettingsStore.PICKER_MODE_BUILTIN
+                                else io.xpatch.data.SettingsStore.PICKER_MODE_SYSTEM,
+                            )
+                        },
                     )
                 }
             }

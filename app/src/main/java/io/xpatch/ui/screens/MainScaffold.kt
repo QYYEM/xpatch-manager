@@ -518,20 +518,9 @@ fun MainScaffold(
         patchRunning = false
     }
 
-    val apkPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    val openApkFile: (File) -> Unit = { file ->
         scope.launch {
             busyText = "正在读取 APK…"
-            val file = withContext(Dispatchers.IO) {
-                val dir = File(context.cacheDir, "input").apply { mkdirs() }
-                val target = File(dir, "picked.apk")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                }
-                target
-            }
             val info = withContext(Dispatchers.IO) {
                 runCatching {
                     context.packageManager.getPackageArchiveInfo(
@@ -554,7 +543,7 @@ fun MainScaffold(
                     apkPath = file.absolutePath,
                     versionCode = @Suppress("DEPRECATION") info.versionCode.toLong(),
                 )
-                nav.navigate(
+                nav.replace(
                     Page.Config(
                         PatchTarget.FromFile(
                             file = file,
@@ -568,6 +557,35 @@ fun MainScaffold(
                 )
             }
         }
+    }
+
+    val openApkStream: (() -> java.io.InputStream?) -> Unit = { openInput ->
+        scope.launch {
+            busyText = "正在读取 APK…"
+            val file = withContext(Dispatchers.IO) {
+                val dir = File(context.cacheDir, "input").apply { mkdirs() }
+                val target = File(dir, "picked.apk")
+                runCatching {
+                    openInput()?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                target
+            }
+            busyText = null
+            if (!file.isFile || file.length() == 0L) {
+                failure = "读取所选文件失败，请重新选择"
+                return@launch
+            }
+            openApkFile(file)
+        }
+    }
+
+    val apkPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        openApkStream { context.contentResolver.openInputStream(uri) }
     }
 
     var pendingBackupScopeKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
@@ -1112,6 +1130,7 @@ fun MainScaffold(
             Tab.Settings -> "设置"
         }
         is Page.Picker -> "选择应用"
+        is Page.FileBrowser -> "选择 APK 文件"
         is Page.Signatures -> "签名管理"
         is Page.AppearanceSettings -> "外观"
         is Page.Users -> "用户"
@@ -1687,6 +1706,10 @@ fun MainScaffold(
             onSkipDeletePromptChange = { skip ->
                 settingsStore.setSkipArtifactDeletePrompt(skip)
                 settings = settings.copy(skipArtifactDeletePrompt = skip)
+            },
+            onFilePickerModeChange = { mode ->
+                settingsStore.setFilePickerMode(mode)
+                settings = settings.copy(filePickerMode = mode)
             },
             onOpenDisclaimer = { nav.navigate(Page.Disclaimer) },
             onOpenAbout = { nav.navigate(Page.About) },
@@ -2265,6 +2288,10 @@ fun MainScaffold(
                     onToggleSystem = { includeSystem = it },
                 )
 
+                is Page.FileBrowser -> ApkFileBrowserScreen(
+                    onPick = { file -> openApkStream { file.inputStream() } },
+                )
+
                 is Page.Config -> ConfigScreen(
                     target = current.target,
                     users = users,
@@ -2801,7 +2828,13 @@ fun MainScaffold(
                     .fillMaxWidth()
                     .clickable {
                         showAddDialog = false
-                        apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                        if (settings.filePickerMode == SettingsStore.PICKER_MODE_BUILTIN) {
+                            nav.navigate(Page.FileBrowser)
+                        } else {
+                            apkPicker.launch(
+                                arrayOf("application/vnd.android.package-archive", "*/*"),
+                            )
+                        }
                     }
                     .padding(vertical = 14.dp),
             )
