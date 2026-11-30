@@ -1,4 +1,4 @@
-﻿# XPatch
+# XPatch
 
 <h3 align="center">Rootless module loading framework for Android</h3>
 
@@ -70,9 +70,9 @@ cd manager
 ./gradlew.bat :app:assembleRelease
 cd ..
 
-# 2. Inject and sign (signApk writes the fixed path manager/build-app/outputs/apk/signed/app-signed.apk)
-python ./tools/repack.py app-base.apk manager/build-app/generated/xp-assets/xp/runtime.dex
-./manager/gradlew.bat -p manager :app:signApk `
+# 2. Inject and sign (signApk writes the fixed path build-app/outputs/apk/signed/app-signed.apk)
+python ./tools/repack.py app-base.apk build-app/generated/xp-assets/xp/runtime.dex
+./gradlew.bat -p manager :app:signApk `
     -Pxp.sign.input=build/app-repacked.apk `
     -Pxp.sign.output=build/app-signed.apk `
     -Pxp.sign.keystore=./release.p12 -Pxp.sign.alias=release -Pxp.sign.storePass=<password>

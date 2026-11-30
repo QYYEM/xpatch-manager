@@ -32,7 +32,7 @@ $env:JAVA_HOME            = 'D:\dev\jdk-21\jdk-21.0.12.1+1'
 握手失败而中断。该参数由 Kotlin Gradle 插件读取；AGP 9 的内置 Kotlin 编译（产物在
 `intermediates/built_in_kotlinc/` 下）即使不识别它也不会报错，最坏情况是没有效果而不是构建失败。
 仓库自带 wrapper，Gradle 版本固定为 9.7.1：Windows 用 `manager\gradlew.bat`，
-bash / MSYS 用 `manager/gradlew`。发行版已预置在 `GRADLE_USER_HOME/wrapper/dists/` 时无需联网；
+bash / MSYS 用 `gradlew`。发行版已预置在 `GRADLE_USER_HOME/wrapper/dists/` 时无需联网；
 干净 checkout 首次运行会自动下载。
 
 ## `problems-report.html` 的 AccessDenied：BUILD FAILED 但编译成功
@@ -78,18 +78,18 @@ Get-Item manager\build\reports\problems\problems-report.html -ErrorAction Silent
 ## 与引导桩构建链相关的两个行为
 
 四个 dex 侧 `xp` 门禁任务（`buildStubDex` / `verifyStubDex` / `checkReleaseAssets` / `checkRuntimeVersion`）
-的任务类与工具对象在 `manager/buildSrc/src/main/kotlin/io/xpatch/gradle/` 下，
+的任务类与工具对象在 `build-logic/src/main/kotlin/io/xpatch/gradle/` 下，
 由 `app/build.gradle.kts` 末尾的 `registerXpTasks` 注册并挂到构建生命周期；改门禁逻辑改 buildSrc，
 改资产路径与挂载点改 `XpTasks.kt`。
 
-- `:app:buildStubDex` 把 `manager/stub` 的 `.java` 源码用 `javac` 编译、再用 `d8` 转成
-  `manager/build-app/generated/xp-assets/xp/stub.dex`。该生成目录作为 assets 源目录参与打包，
+- `:app:buildStubDex` 把 `stub` 的 `.java` 源码用 `javac` 编译、再用 `d8` 转成
+  `build-app/generated/xp-assets/xp/stub.dex`。该生成目录作为 assets 源目录参与打包，
   `stub.dex` 只存在于构建产物里，仓库中没有副本。找不到 `javac` / `d8` / `android.jar`、
-  `manager/stub` 下没有源码、任一工具退出码非零或没有产出 dex，任务都直接失败并中断
+  `stub` 下没有源码、任一工具退出码非零或没有产出 dex，任务都直接失败并中断
   `assembleRelease`。`javac` 默认按 Java 11，`d8` 默认 `--min-api 29`，分别用
   `-Pxp.stub.javaVersion=`、`-Pxp.stub.minApi=` 覆盖。
 - `:app:verifyStubDex` 依赖 `buildStubDex`，挂在 `check` / `assembleRelease` / `bundleRelease` 上。
-  它校验 `stub.dex` 里有两个引导桩类 `AppEntry`、`XpProvider`，有 `manager/stub` 源码里的
+  它校验 `stub.dex` 里有两个引导桩类 `AppEntry`、`XpProvider`，有 `stub` 源码里的
   全部类，并逐条比对 `EXPECTED_STUB_METHODS` 的公开方法签名（构造器与 `instantiate*`、
   provider 的 `onCreate` / `query` / `getType` 等）。默认严格，缺类或缺方法直接失败；
   `-Pxp.stub.verifyStrict=false` 降为警告。

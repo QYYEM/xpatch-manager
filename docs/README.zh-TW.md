@@ -1,4 +1,4 @@
-﻿# XPatch
+# XPatch
 
 <h3 align="center">免 Root 的 Android 模組載入框架</h3>
 
@@ -69,9 +69,9 @@ cd manager
 ./gradlew.bat :app:assembleRelease
 cd ..
 
-# 2. 注入並簽名（signApk 產出固定路徑 manager/build-app/outputs/apk/signed/app-signed.apk）
-python ./tools/repack.py app-base.apk manager/build-app/generated/xp-assets/xp/runtime.dex
-./manager/gradlew.bat -p manager :app:signApk `
+# 2. 注入並簽名（signApk 產出固定路徑 build-app/outputs/apk/signed/app-signed.apk）
+python ./tools/repack.py app-base.apk build-app/generated/xp-assets/xp/runtime.dex
+./gradlew.bat -p manager :app:signApk `
     -Pxp.sign.input=build/app-repacked.apk `
     -Pxp.sign.output=build/app-signed.apk `
     -Pxp.sign.keystore=./release.p12 -Pxp.sign.alias=release -Pxp.sign.storePass=<口令>

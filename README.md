@@ -1,4 +1,4 @@
-﻿# XPatch
+# XPatch
 
 <p align="center">
   <b>免 Root 的 Android 模块加载框架</b><br/>
@@ -74,29 +74,32 @@ flowchart LR
 
 ```
 XPatch/
-├── native-core/      # 原生内核源码（C++ + Rust），第三方依赖以源码内置
-├── runtime/          # 运行时内核源码（Java）
-├── manager/          # 管理器：stub 引导桩 + Compose 应用
-├── tools/            # 注入、签名、交付门禁、dex 校验
-├── docs/             # 文档：构建、架构约定、致谢、版本适配说明
-└── README.md         # 仓库入口
+├── hook/native-core/  # 原生内核（C++ + Rust），第三方依赖以源码内置
+├── core/runtime/      # 运行时内核源码（Java）
+├── core/file_provider/ # 文件提供器 dex 源码
+├── app/               # 管理器 Compose 应用
+├── stub/              # 引导桩源码
+├── wrapper/           # 模块 API 兼容层
+├── build-logic/       # 构建约定插件与 Gradle 任务
+├── tools/             # 注入、签名、交付门禁、dex 校验
+├── docs/              # 文档：构建、架构约定、致谢、版本适配
+└── README.md          # 仓库入口
 ```
 
 仓库根只保留 `README.md`（GitHub 首页入口）与协议/配置，其余文档统一在 `docs/`。依赖（LSPlant、Dobby）以源码内置在
-`native-core/third_party/`，由 CMake 一并构建。工具链（JDK / Gradle home / Android SDK / Rust）
+`hook/native-core/third_party/`，由 CMake 一并构建。工具链（JDK / Gradle home / Android SDK / Rust）
 统一装在共享根 `D:\dev`，全项目复用，不进仓库。
 
 ## 🛠 构建
 
 ```powershell
 # 1. 构建管理器 APK：Gradle 从源码编译两个 ABI 的 hook_core.so，并生成 runtime.dex / file_provider.dex
-cd manager
 ./gradlew.bat :app:assembleRelease
 cd ..
 
-# 2. 注入并签名（signApk 产出固定路径 manager/build-app/outputs/apk/signed/app-signed.apk）
-python ./tools/repack.py app-base.apk manager/build-app/generated/xp-assets/xp/runtime.dex
-./manager/gradlew.bat -p manager :app:signApk `
+# 2. 注入并签名（signApk 产出固定路径 build-app/outputs/apk/signed/app-signed.apk）
+python ./tools/repack.py app-base.apk build-app/generated/xp-assets/xp/runtime.dex
+./gradlew.bat :app:signApk `
     -Pxp.sign.input=build/app-repacked.apk `
     -Pxp.sign.output=build/app-signed.apk `
     -Pxp.sign.keystore=./release.p12 -Pxp.sign.alias=release -Pxp.sign.storePass=<口令>

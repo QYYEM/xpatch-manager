@@ -21,7 +21,7 @@ refactor: 重构加载器链
 
 ## 修改内核的注意事项
 
-内核主体是 `runtime/java/` 下的 Java 源码，经 javac + d8 构建；依赖 android.jar 隐藏签名的桥接类也是 Java 源码（`runtime/java/io/xpatch/bridge/`），隐藏签名由 `runtime/stub/` 的同名存根类在编译期提供，存根只参与编译、不进 dex。改动产物时几个 dex 级硬约束必须知道（踩过坑）：
+内核主体是 `core/runtime/java/` 下的 Java 源码，经 javac + d8 构建；依赖 android.jar 隐藏签名的桥接类也是 Java 源码（`core/runtime/java/io/xpatch/bridge/`），隐藏签名由 `core/runtime/stub/` 的同名存根类在编译期提供，存根只参与编译、不进 dex。改动产物时几个 dex 级硬约束必须知道（踩过坑）：
 
 | 约束 | 说明 |
 | --- | --- |

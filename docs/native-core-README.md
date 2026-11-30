@@ -1,6 +1,6 @@
 # XPatch native core
 
-XPatch 注入运行时的原生内核，位于 XPatch 仓库的 `native-core/` 子目录。源码原为独立本地仓库，经
+XPatch 注入运行时的原生内核，位于 XPatch 仓库的 `hook/native-core/` 子目录。源码原为独立本地仓库，经
 `git subtree` 合并迁入，保留原提交历史。
 
 ## 内容
@@ -30,11 +30,11 @@ cd manager
 
 | 任务 | 作用 | 产物 |
 | --- | --- | --- |
-| `cargoCrashCoreArm64` | `cargo ndk -t aarch64-linux-android` 构建 crash_core | `native-core/crash_core/target/aarch64-linux-android/release/libcrash_core.a` |
-| `cargoCrashCoreX86_64` | `cargo ndk -t x86_64-linux-android` 构建 crash_core | `native-core/crash_core/target/x86_64-linux-android/release/libcrash_core.a` |
-| `cmakeHookCoreArm64` | configure + 构建 arm64 `xpCore`，并执行产物门禁 | `manager/build-app/native/arm64-v8a/libhook_core.so` |
-| `cmakeHookCoreX86_64` | configure + 构建 x86_64 `xpCore`，并执行产物门禁 | `manager/build-app/native/x86_64/libhook_core.so` |
-| `stageHookCoreAssets` | 改名暂存到 APK 资产目录 | `manager/build-app/generated/xp-assets/xp/hook_core.so`、`hook_core_x86_64.so` |
+| `cargoCrashCoreArm64` | `cargo ndk -t aarch64-linux-android` 构建 crash_core | `hook/native-core/crash_core/target/aarch64-linux-android/release/libcrash_core.a` |
+| `cargoCrashCoreX86_64` | `cargo ndk -t x86_64-linux-android` 构建 crash_core | `hook/native-core/crash_core/target/x86_64-linux-android/release/libcrash_core.a` |
+| `cmakeHookCoreArm64` | configure + 构建 arm64 `xpCore`，并执行产物门禁 | `build-app/native/arm64-v8a/libhook_core.so` |
+| `cmakeHookCoreX86_64` | configure + 构建 x86_64 `xpCore`，并执行产物门禁 | `build-app/native/x86_64/libhook_core.so` |
+| `stageHookCoreAssets` | 改名暂存到 APK 资产目录 | `build-app/generated/xp-assets/xp/hook_core.so`、`hook_core_x86_64.so` |
 
 两个 ABI 用彼此独立的构建目录，从不复用；`cargo` / `cmake` 任务可缓存，输入分别是 Cargo
 清单与 `crash_core/src`、以及 `CMakeLists.txt` + `src/**` + `third_party/**` + `libcrash_core.a`。
@@ -79,8 +79,8 @@ arm64 与 x86_64 都显式按 `ANDROID_PLATFORM=android-29` 构建（Gradle 任�
 
 | ABI | 构建目录 | 体积 | SHA256 |
 | --- | --- | --- | --- |
-| arm64-v8a | `manager/build-app/native/arm64-v8a/` | 447,992 B | `0C28ADE656A06EAB804A2710353422B5484B3321A4EBEC9317673A7849A9B564` |
-| x86_64 | `manager/build-app/native/x86_64/` | 483,832 B | `A68AECF9196946D18C74AB8798F191AF58F1EE9CC59AAF61489CA97102101741` |
+| arm64-v8a | `build-app/native/arm64-v8a/` | 447,992 B | `0C28ADE656A06EAB804A2710353422B5484B3321A4EBEC9317673A7849A9B564` |
+| x86_64 | `build-app/native/x86_64/` | 483,832 B | `A68AECF9196946D18C74AB8798F191AF58F1EE9CC59AAF61489CA97102101741` |
 
 两个 ABI 都连续两次清空 `crash_core/target` 与构建目录后重建，两次产物字节一致，因此现表是可跨机器
 复现的基线。做法是编译期路径重映射：C/C++ 侧由 `CMakeLists.txt` 的目录级 `add_compile_options` 把
