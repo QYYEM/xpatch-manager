@@ -92,6 +92,7 @@ data class ManagerSettings(
     val patchLogLevel: Int = SettingsStore.LOG_LEVEL_DEFAULT,
     val softwareSource: SoftwareSource = SoftwareSource.AUTO,
     val installUsers: Set<Int> = emptySet(),
+    val filePickerMode: String = SettingsStore.PICKER_MODE_SYSTEM,
 )
 
 class SettingsStore(context: Context) {
@@ -135,6 +136,7 @@ class SettingsStore(context: Context) {
         patchLogLevel = PatchLog.normalize(prefs.getInt(KEY_LOG_LEVEL, LOG_LEVEL_DEFAULT)),
         softwareSource = SoftwareSource.of(prefs.getString(KEY_SOFTWARE_SOURCE, "").orEmpty()),
         installUsers = parseUsers(prefs.getString(KEY_INSTALL_USERS, "").orEmpty()),
+        filePickerMode = normalizedPickerMode(prefs.getString(KEY_PICKER_MODE, "").orEmpty()),
     )
 
     fun setThemeMode(mode: Int) = prefs.edit().putInt(KEY_THEME, mode).apply()
@@ -227,6 +229,9 @@ class SettingsStore(context: Context) {
     fun setInstallUsers(users: Set<Int>) =
         prefs.edit().putString(KEY_INSTALL_USERS, users.sorted().joinToString(",")).apply()
 
+    fun setFilePickerMode(mode: String) =
+        prefs.edit().putString(KEY_PICKER_MODE, normalizedPickerMode(mode)).apply()
+
     private fun parseUsers(raw: String): Set<Int> {
         if (raw.isBlank()) return emptySet()
         return raw.split(',').mapNotNull { it.trim().toIntOrNull() }.toSortedSet()
@@ -259,6 +264,13 @@ class SettingsStore(context: Context) {
         fun sigModeLabel(mode: String): String =
             SIG_MODE_OPTIONS.firstOrNull { it.first == normalizedSigMode(mode) }?.second
                 ?: SIG_MODE_OPTIONS.first { it.first == SIG_MODE_DEFAULT }.second
+
+        const val PICKER_MODE_SYSTEM = "system"
+        const val PICKER_MODE_BUILTIN = "builtin"
+
+        fun normalizedPickerMode(raw: String): String =
+            if (raw.trim().lowercase() == PICKER_MODE_BUILTIN) PICKER_MODE_BUILTIN
+            else PICKER_MODE_SYSTEM
 
         private fun normalizedSigMode(raw: String): String {
             val value = raw.trim().lowercase()
@@ -298,6 +310,7 @@ class SettingsStore(context: Context) {
         private const val KEY_LOG_LEVEL = "patch_log_level"
         private const val KEY_SOFTWARE_SOURCE = "software_source"
         private const val KEY_INSTALL_USERS = "install_users"
+        private const val KEY_PICKER_MODE = "file_picker_mode"
         const val LOG_LEVEL_DEFAULT = PatchLog.LEVEL_NORMAL
         const val BOTTOM_BAR_STANDARD = 0
         const val BOTTOM_BAR_LIQUID = 1

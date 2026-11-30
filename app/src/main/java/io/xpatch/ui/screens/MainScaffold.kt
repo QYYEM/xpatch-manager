@@ -518,20 +518,10 @@ fun MainScaffold(
         patchRunning = false
     }
 
-    val apkPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    // 选中 APK 后统一走这里：系统选择器拷贝出的文件与内置浏览器选中的文件都复用同一套解析。
+    val openApkFile: (File) -> Unit = { file ->
         scope.launch {
             busyText = "正在读取 APK…"
-            val file = withContext(Dispatchers.IO) {
-                val dir = File(context.cacheDir, "input").apply { mkdirs() }
-                val target = File(dir, "picked.apk")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                }
-                target
-            }
             val info = withContext(Dispatchers.IO) {
                 runCatching {
                     context.packageManager.getPackageArchiveInfo(
@@ -567,6 +557,32 @@ fun MainScaffold(
                     ),
                 )
             }
+        }
+    }
+
+    // 设置里选「系统文件管理器」时仍调起系统选择器，选中后拷到缓存再交给 openApkFile。
+    val apkPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busyText = "正在读取 APK…"
+            val file = withContext(Dispatchers.IO) {
+                val dir = File(context.cacheDir, "input").apply { mkdirs() }
+                val target = File(dir, "picked.apk")
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                target
+            }
+            busyText = null
+            if (!file.isFile || file.length() == 0L) {
+                failure = "读取所选文件失败，请重新选择"
+                return@launch
+            }
+            openApkFile(file)
         }
     }
 
@@ -1112,6 +1128,7 @@ fun MainScaffold(
             Tab.Settings -> "设置"
         }
         is Page.Picker -> "选择应用"
+        is Page.FileBrowser -> "选择 APK 文件"
         is Page.Signatures -> "签名管理"
         is Page.AppearanceSettings -> "外观"
         is Page.Users -> "用户"
@@ -1687,6 +1704,10 @@ fun MainScaffold(
             onSkipDeletePromptChange = { skip ->
                 settingsStore.setSkipArtifactDeletePrompt(skip)
                 settings = settings.copy(skipArtifactDeletePrompt = skip)
+            },
+            onFilePickerModeChange = { mode ->
+                settingsStore.setFilePickerMode(mode)
+                settings = settings.copy(filePickerMode = mode)
             },
             onOpenDisclaimer = { nav.navigate(Page.Disclaimer) },
             onOpenAbout = { nav.navigate(Page.About) },
@@ -2265,6 +2286,10 @@ fun MainScaffold(
                     onToggleSystem = { includeSystem = it },
                 )
 
+                is Page.FileBrowser -> ApkFileBrowserScreen(
+                    onPick = { file -> openApkFile(file) },
+                )
+
                 is Page.Config -> ConfigScreen(
                     target = current.target,
                     users = users,
@@ -2801,7 +2826,13 @@ fun MainScaffold(
                     .fillMaxWidth()
                     .clickable {
                         showAddDialog = false
-                        apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                        if (settings.filePickerMode == SettingsStore.PICKER_MODE_BUILTIN) {
+                            nav.navigate(Page.FileBrowser)
+                        } else {
+                            apkPicker.launch(
+                                arrayOf("application/vnd.android.package-archive", "*/*"),
+                            )
+                        }
                     }
                     .padding(vertical = 14.dp),
             )

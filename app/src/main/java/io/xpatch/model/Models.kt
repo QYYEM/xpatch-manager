@@ -31,6 +31,7 @@ data class AppInfo(
     val hookCore: String? = null,
     val runtimeVersion: Int = 0,
     val size: Long = 0L,
+    val installTime: Long = 0L,
 )
 
 data class ScopeEntry(

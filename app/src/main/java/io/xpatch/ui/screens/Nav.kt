@@ -36,6 +36,7 @@ internal data class InstallBlock(val packageName: String)
 internal sealed interface Page {
     data object Home : Page
     data object Picker : Page
+    data object FileBrowser : Page
     data object Signatures : Page
     data object AppearanceSettings : Page
     data object Users : Page
@@ -150,6 +151,7 @@ internal fun rememberNavigator(): Navigator = remember { Navigator() }
 internal fun navKeyOf(page: Page, tab: Tab): String = when (page) {
     is Page.Home -> "home:" + tab.name
     is Page.Picker -> "picker"
+    is Page.FileBrowser -> "fileBrowser"
     is Page.Signatures -> "signatures"
     is Page.AppearanceSettings -> "appearanceSettings"
     is Page.Users -> "users"
