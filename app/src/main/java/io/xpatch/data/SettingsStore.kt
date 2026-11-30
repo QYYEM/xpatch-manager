@@ -93,6 +93,8 @@ data class ManagerSettings(
     val softwareSource: SoftwareSource = SoftwareSource.AUTO,
     val installUsers: Set<Int> = emptySet(),
     val filePickerMode: String = SettingsStore.PICKER_MODE_SYSTEM,
+    /** 处理后 APK 使用的安装器包名；空串表示系统默认（弹出选择器）。 */
+    val installerPackage: String = "",
 )
 
 class SettingsStore(context: Context) {
@@ -137,6 +139,7 @@ class SettingsStore(context: Context) {
         softwareSource = SoftwareSource.of(prefs.getString(KEY_SOFTWARE_SOURCE, "").orEmpty()),
         installUsers = parseUsers(prefs.getString(KEY_INSTALL_USERS, "").orEmpty()),
         filePickerMode = normalizedPickerMode(prefs.getString(KEY_PICKER_MODE, "").orEmpty()),
+        installerPackage = prefs.getString(KEY_INSTALLER_PACKAGE, "").orEmpty(),
     )
 
     fun setThemeMode(mode: Int) = prefs.edit().putInt(KEY_THEME, mode).apply()
@@ -231,6 +234,9 @@ class SettingsStore(context: Context) {
 
     fun setFilePickerMode(mode: String) =
         prefs.edit().putString(KEY_PICKER_MODE, normalizedPickerMode(mode)).apply()
+
+    fun setInstallerPackage(packageName: String) =
+        prefs.edit().putString(KEY_INSTALLER_PACKAGE, packageName.trim()).apply()
 
     fun pickerSort(): String = normalizedPickerSort(prefs.getString(KEY_PICKER_SORT, "").orEmpty())
 
@@ -332,6 +338,7 @@ class SettingsStore(context: Context) {
         private const val KEY_SOFTWARE_SOURCE = "software_source"
         private const val KEY_INSTALL_USERS = "install_users"
         private const val KEY_PICKER_MODE = "file_picker_mode"
+        private const val KEY_INSTALLER_PACKAGE = "installer_package"
         private const val KEY_PICKER_SORT = "picker_sort_id"
         private const val KEY_PICKER_SORT_REVERSED = "picker_sort_reversed"
         const val LOG_LEVEL_DEFAULT = PatchLog.LEVEL_NORMAL
